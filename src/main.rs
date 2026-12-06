@@ -11,11 +11,14 @@ mod prefixes;
 mod releases;
 mod runner;
 mod runtime;
+mod wine_releases;
+mod wine_runner;
 
 use anyhow::{Context, Result, ensure};
 use clap::{CommandFactory, Parser, Subcommand};
-use config::{Game, GameFile, Paths, Prefix, Runner, atomic_write, parse_game};
+use config::{Game, GameFile, Paths, Prefix, Runner, Runtime, atomic_write, parse_game};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, IsTerminal, Write},
     path::PathBuf,
@@ -23,7 +26,10 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(version, about = "Launch Windows games on Linux with UMU and Proton")]
+#[command(
+    version,
+    about = "Launch Windows games on Linux with UMU/Proton or Wine"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Action,
@@ -49,6 +55,11 @@ enum Action {
     Proton {
         #[command(subcommand)]
         command: ProtonAction,
+    },
+    /// Discover and register Wine runners.
+    Wine {
+        #[command(subcommand)]
+        command: WineAction,
     },
     /// Inspect or initialize Wine prefixes.
     Prefix {
@@ -86,6 +97,8 @@ enum GameAction {
         exe: Option<PathBuf>,
         #[arg(long)]
         runner: Option<String>,
+        #[arg(long, value_enum)]
+        runtime: Option<Runtime>,
         #[arg(long)]
         prefix: Option<PathBuf>,
         #[arg(long)]
@@ -200,6 +213,42 @@ enum ProtonAction {
 }
 
 #[derive(Subcommand)]
+enum WineAction {
+    /// List local Wine runners or browse managed Kron4ek builds.
+    List {
+        #[arg(long)]
+        available: bool,
+        #[arg(long, value_enum, default_value_t = output::Format::Text)]
+        format: output::Format,
+        #[arg(long, requires = "available", value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: Option<u32>,
+    },
+    /// Search available Kron4ek Wine builds.
+    Search {
+        query: Option<String>,
+        #[arg(long, value_enum, default_value_t = output::Format::Text)]
+        format: output::Format,
+        #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+    },
+    /// Install a listed Kron4ek Wine build or the latest Vanilla build.
+    Install { name: String },
+    /// Install the latest release of an installed build variant.
+    Update { name: String },
+    /// Remove a Drabi-managed Wine build.
+    Remove { name: String },
+    /// Discover system, managed and registered Wine runners.
+    Scan {
+        #[arg(long, value_enum, default_value_t = output::Format::Text)]
+        format: output::Format,
+    },
+    /// Register an existing Wine executable or build root.
+    Register { name: String, path: PathBuf },
+    /// Remove an external Wine runner registration.
+    Unregister { name: String },
+}
+
+#[derive(Subcommand)]
 enum PrefixAction {
     /// List the default, registered and previously created prefixes.
     List {
@@ -209,18 +258,24 @@ enum PrefixAction {
     /// Open Wine configuration for an initialized prefix.
     Winecfg {
         path: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        runtime: Option<Runtime>,
         #[arg(long)]
         runner: Option<String>,
     },
     /// Open Registry Editor for an initialized prefix.
     Regedit {
         path: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        runtime: Option<Runtime>,
         #[arg(long)]
         runner: Option<String>,
     },
     /// Open the Windows Control Panel for an initialized prefix.
     Control {
         path: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        runtime: Option<Runtime>,
         #[arg(long)]
         runner: Option<String>,
     },
@@ -232,6 +287,8 @@ enum PrefixAction {
         /// Use this prefix instead of the configured default.
         #[arg(long)]
         prefix: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        runtime: Option<Runtime>,
         #[arg(long)]
         runner: Option<String>,
     },
@@ -244,6 +301,8 @@ enum PrefixAction {
     /// Initialize a prefix with the chosen runner.
     Create {
         path: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        runtime: Option<Runtime>,
         #[arg(long)]
         runner: Option<String>,
     },
@@ -314,30 +373,80 @@ fn execute(action: Action) -> Result<i32> {
             } => list_runners(&paths, true, format)?,
             ProtonAction::Scan { format } => list_runners(&paths, false, format)?,
         },
+        Action::Wine { command } => match command {
+            WineAction::List {
+                available: true,
+                format,
+                limit,
+            } => {
+                let rows = wine_releases::available(&paths, None, limit.unwrap_or(15) as usize)?;
+                wine_releases::print_releases(format, &rows)?;
+            }
+            WineAction::List {
+                available: false,
+                format,
+                ..
+            } => list_wine_runners(&paths, format)?,
+            WineAction::Search {
+                query,
+                format,
+                limit,
+            } => {
+                let rows = wine_releases::available(&paths, query.as_deref(), limit as usize)?;
+                wine_releases::print_releases(format, &rows)?;
+            }
+            WineAction::Install { name } => wine_releases::install(&paths, &name)?,
+            WineAction::Update { name } => wine_releases::update(&paths, &name)?,
+            WineAction::Remove { name } => wine_releases::remove(&paths, &name)?,
+            WineAction::Scan { format } => list_wine_runners(&paths, format)?,
+            WineAction::Register { name, path } => {
+                runner::update_wine_registration(&paths, &name, Some(&path))?;
+                println!("Registered Wine runner {name}");
+            }
+            WineAction::Unregister { name } => {
+                runner::update_wine_registration(&paths, &name, None)?;
+                println!("Unregistered Wine runner {name}");
+            }
+        },
         Action::Prefix { command } => match command {
             PrefixAction::List { format } => prefixes::list(&paths, format)?,
-            PrefixAction::Winecfg { path, runner } => {
+            PrefixAction::Winecfg {
+                path,
+                runtime,
+                runner,
+            } => {
                 return prefixes::tool(
                     &paths,
                     path.as_deref(),
+                    runtime,
                     runner.as_deref(),
                     "winecfg.exe",
                     &[],
                 );
             }
-            PrefixAction::Regedit { path, runner } => {
+            PrefixAction::Regedit {
+                path,
+                runtime,
+                runner,
+            } => {
                 return prefixes::tool(
                     &paths,
                     path.as_deref(),
+                    runtime,
                     runner.as_deref(),
                     "regedit.exe",
                     &[],
                 );
             }
-            PrefixAction::Control { path, runner } => {
+            PrefixAction::Control {
+                path,
+                runtime,
+                runner,
+            } => {
                 return prefixes::tool(
                     &paths,
                     path.as_deref(),
+                    runtime,
                     runner.as_deref(),
                     "control.exe",
                     &[],
@@ -345,11 +454,30 @@ fn execute(action: Action) -> Result<i32> {
             }
             PrefixAction::Winetricks {
                 prefix,
+                runtime,
                 runner,
                 verbs,
-            } => return prefixes::winetricks(&paths, prefix.as_deref(), runner.as_deref(), &verbs),
-            PrefixAction::Create { path, runner } => {
-                return launch::create_prefix(&paths, path.as_deref(), runner.as_deref());
+            } => {
+                return prefixes::winetricks(
+                    &paths,
+                    prefix.as_deref(),
+                    runtime,
+                    runner.as_deref(),
+                    &verbs,
+                );
+            }
+            PrefixAction::Create {
+                path,
+                runtime,
+                runner,
+            } => {
+                let runtime = runtime.unwrap_or(paths.settings()?.default_runtime());
+                return launch::create_prefix_with_runtime(
+                    &paths,
+                    path.as_deref(),
+                    runtime,
+                    runner.as_deref(),
+                );
             }
             PrefixAction::Inspect { path, format } => {
                 prefixes::inspect(&paths, path.as_deref(), format)?
@@ -372,7 +500,11 @@ struct RunnerRow {
 fn list_runners(paths: &Paths, external_requested: bool, format: output::Format) -> Result<()> {
     let managed = runner::scan(paths)?;
     let external = if external_requested {
-        paths.settings()?.external_runners
+        paths
+            .settings()?
+            .runtime_settings(Runtime::Umu)
+            .map(|settings| settings.external_runners.clone())
+            .unwrap_or_default()
     } else {
         Default::default()
     };
@@ -416,6 +548,45 @@ fn list_runners(paths: &Paths, external_requested: bool, format: output::Format)
     )
 }
 
+fn list_wine_runners(paths: &Paths, format: output::Format) -> Result<()> {
+    let mut runners = BTreeMap::new();
+    runners.extend(
+        wine_runner::scan_system()
+            .into_iter()
+            .map(|(name, path)| (name, ("system", path))),
+    );
+    runners.extend(
+        wine_runner::scan_managed(paths)?
+            .into_iter()
+            .map(|(name, path)| (name, ("managed", path))),
+    );
+    if let Some(settings) = paths.settings()?.runtime_settings(Runtime::Wine) {
+        runners.extend(
+            settings
+                .external_runners
+                .iter()
+                .map(|(name, path)| (name.clone(), ("external", path.clone()))),
+        );
+    }
+    let rows = runners
+        .into_iter()
+        .map(|(name, (source, path))| RunnerRow { name, source, path })
+        .collect::<Vec<_>>();
+    output::list(
+        format,
+        ["Runner", "Source", "Path"],
+        &rows,
+        |row| {
+            [
+                row.name.clone(),
+                row.source.into(),
+                row.path.display().to_string(),
+            ]
+        },
+        "No Wine runners found.",
+    )
+}
+
 #[derive(serde::Serialize)]
 struct GameRow {
     id: String,
@@ -451,6 +622,7 @@ fn game_action(paths: &Paths, action: GameAction) -> Result<()> {
             name,
             exe,
             runner,
+            runtime,
             prefix,
             working_dir,
         } => {
@@ -463,6 +635,10 @@ fn game_action(paths: &Paths, action: GameAction) -> Result<()> {
             };
             let exe = paths.absolute(&exe)?;
             ensure!(exe.is_file(), "Executable not found at {}", exe.display());
+            let runtime = runtime.unwrap_or(paths.settings()?.default_runtime());
+            if let Some(name) = runner.as_deref() {
+                runner::resolve_runtime(paths, runtime, Some(name))?;
+            }
 
             let file = GameFile::new(
                 Game {
@@ -480,6 +656,7 @@ fn game_action(paths: &Paths, action: GameAction) -> Result<()> {
                     .as_deref()
                     .map(|path| paths.absolute(path).map(|path| Prefix { path }))
                     .transpose()?,
+                runtime,
             );
             file.register(paths)?;
             artwork::discover(paths, &file);
@@ -637,31 +814,50 @@ fn edit_game(paths: &Paths, id: &str) -> Result<()> {
 }
 
 fn doctor(paths: &Paths) -> Result<i32> {
+    let settings = paths.settings()?;
+    let runtime = settings.default_runtime();
+    let runtime_name = match runtime {
+        Runtime::Umu => "umu",
+        Runtime::Wine => "wine",
+    };
+    println!("Runtime: {runtime_name}");
     let umu = runtime::entry(paths);
     let installed = runner::executable(&umu);
-    println!(
-        "UMU: {}",
-        if installed {
-            umu.display().to_string()
-        } else {
-            "missing. Use drabi update to install".into()
-        }
-    );
-    let mut failed = !installed;
-    for dependency in ["curl", "python3"] {
-        let found = std::env::var_os("PATH").unwrap_or_default();
-        let available =
-            std::env::split_paths(&found).any(|dir| runner::executable(&dir.join(dependency)));
+    let mut failed = false;
+    if runtime == Runtime::Umu {
         println!(
-            "{dependency}: {}",
-            if available {
-                "found"
+            "UMU: {}",
+            if installed {
+                umu.display().to_string()
             } else {
-                "missing from PATH"
+                "missing. Use drabi update to install".into()
             }
         );
-        failed |= !available;
+        failed |= !installed;
+        let python_available = path_has_executable("python3");
+        println!(
+            "python3: {}",
+            if python_available {
+                "found"
+            } else {
+                "missing (required by UMU)"
+            }
+        );
+        if !python_available {
+            eprintln!("error: python3 is missing from PATH (required by UMU)");
+            failed = true;
+        }
+    } else {
+        println!("UMU: not required for the selected Wine runtime");
     }
+    println!(
+        "curl: {}",
+        if path_has_executable("curl") {
+            "found"
+        } else {
+            "missing (managed runner downloads unavailable)"
+        }
+    );
     for tool in ["gamescope", "gamemoderun", "mangohud", "mangoapp"] {
         let state = if performance::find_tool(tool).is_some() {
             "found"
@@ -670,26 +866,79 @@ fn doctor(paths: &Paths) -> Result<i32> {
         };
         println!("{tool}: {state}");
     }
-    let settings = paths.settings()?;
-    for (name, path) in &settings.external_runners {
-        if !runner::executable(&paths.absolute(path)?.join("proton")) {
-            eprintln!(
-                "error: runner {name:?} has no executable proton script at {}",
-                path.display()
+    let selected = settings
+        .runtime_settings(runtime)
+        .and_then(|settings| settings.default.runner.as_deref());
+    match runtime {
+        Runtime::Umu => {
+            let external_runners = settings
+                .runtime_settings(Runtime::Umu)
+                .map(|settings| &settings.external_runners);
+            let external_count = external_runners.map_or(0, |runners| runners.len());
+            for (name, path) in external_runners.into_iter().flatten() {
+                if !runner::executable(&paths.absolute(path)?.join("proton")) {
+                    eprintln!(
+                        "error: runner {name:?} has no executable proton script at {}",
+                        path.display()
+                    );
+                    failed = true;
+                }
+            }
+            let managed = runner::scan(paths)?;
+            let steam_count = releases::steam_runners(paths).count();
+            println!(
+                "Proton: {} discovered, {} registered, {steam_count} Steam",
+                managed.len(),
+                external_count
             );
-            failed = true;
+            if managed.is_empty() && external_count == 0 && steam_count == 0 {
+                eprintln!("error: use drabi proton register <name> <path> to register Proton");
+                failed = true;
+            }
+            match runner::resolve(paths, selected) {
+                Ok(proton) => println!("Proton runner: {}", proton.display()),
+                Err(error) => {
+                    eprintln!("error: Proton: {error:#}");
+                    failed = true;
+                }
+            }
         }
-    }
-    let managed = runner::scan(paths)?;
-    let steam_count = releases::steam_runners(paths).count();
-    println!(
-        "Proton: {} discovered, {} registered, {steam_count} Steam",
-        managed.len(),
-        settings.external_runners.len()
-    );
-    if managed.is_empty() && settings.external_runners.is_empty() && steam_count == 0 {
-        eprintln!("error: use drabi proton register <name> <path> to register Proton");
-        failed = true;
+        Runtime::Wine => {
+            let external_runners = settings
+                .runtime_settings(Runtime::Wine)
+                .map(|settings| &settings.external_runners);
+            let external_count = external_runners.map_or(0, |runners| runners.len());
+            let managed = wine_runner::scan_managed(paths)?;
+            let system = wine_runner::scan_system();
+            println!(
+                "Wine: {} managed, {} registered, {} system",
+                managed.len(),
+                external_count,
+                system.len()
+            );
+            match runner::resolve_runtime(paths, Runtime::Wine, selected) {
+                Ok(runner::ResolvedRunner::Wine(wine)) => {
+                    println!("Wine runner: {}", wine.executable.display());
+                    match wine.helper("wineboot") {
+                        Some(path) => println!("wineboot: {}", path.display()),
+                        None => {
+                            eprintln!(
+                                "error: no wineboot helper found for the selected Wine runner"
+                            );
+                            failed = true;
+                        }
+                    }
+                }
+                Ok(runner::ResolvedRunner::Proton(_)) => {
+                    eprintln!("error: Wine runtime resolved to a Proton runner");
+                    failed = true;
+                }
+                Err(error) => {
+                    eprintln!("error: Wine: {error:#}");
+                    failed = true;
+                }
+            }
+        }
     }
     for id in game_ids(paths)? {
         let result = paths.load_game(&id).and_then(|file| {
@@ -703,8 +952,16 @@ fn doctor(paths: &Paths) -> Result<i32> {
                     directory.display()
                 );
             }
-            runner::resolve(
+            let game_runtime = file.runtime.unwrap_or_else(|| {
+                if file.runner.is_some() {
+                    Runtime::Umu
+                } else {
+                    runtime
+                }
+            });
+            runner::resolve_runtime(
                 paths,
+                game_runtime,
                 file.runner.as_ref().map(|runner| runner.name.as_str()),
             )?;
             let prefix = launch::prefix_path(
@@ -725,4 +982,10 @@ fn doctor(paths: &Paths) -> Result<i32> {
         }
     }
     Ok(i32::from(failed))
+}
+
+fn path_has_executable(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|directory| runner::executable(&directory.join(name)))
+    })
 }

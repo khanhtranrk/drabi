@@ -1,7 +1,9 @@
 mod discovery;
 
 use crate::{
-    config::{Game, GameFile, Installation, Paths, Prefix, Runner, atomic_write, validate_id},
+    config::{
+        Game, GameFile, Installation, Paths, Prefix, Runner, Runtime, atomic_write, validate_id,
+    },
     desktop, launch, runner,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -29,7 +31,10 @@ pub struct InstallOptions {
     /// Create a dedicated Drabi-owned prefix for this game.
     #[arg(long)]
     isolated_prefix: bool,
-    /// Use this Proton runner instead of the default.
+    /// Select UMU with Proton or launch directly with Wine.
+    #[arg(long, value_enum)]
+    runtime: Option<Runtime>,
+    /// Use this runner instead of the runtime's default.
     #[arg(long)]
     runner: Option<String>,
     /// Pass an argument to the installer. Use --arg=VALUE for an argument starting with a dash.
@@ -84,7 +89,17 @@ pub fn install(paths: &Paths, options: InstallOptions) -> Result<()> {
     }
 
     let _operation = operation_lock(paths)?;
-    let proton = runner::resolve(paths, options.runner.as_deref())?;
+    let runtime = options
+        .runtime
+        .unwrap_or(paths.settings()?.default_runtime());
+    let selected_runner = runner::resolve_runtime(paths, runtime, options.runner.as_deref())?;
+    let _runner_lease = match &selected_runner {
+        runner::ResolvedRunner::Proton(_) => None,
+        runner::ResolvedRunner::Wine(wine) => {
+            crate::wine_releases::lease(paths, &wine.runner_path())?
+        }
+    };
+    let runner_path = selected_runner.runner_path();
     let prefix = if options.isolated_prefix {
         let root = isolated_root(paths)?;
         fs::create_dir_all(&root)?;
@@ -95,7 +110,7 @@ pub fn install(paths: &Paths, options: InstallOptions) -> Result<()> {
     } else {
         launch::prefix_path(paths, options.prefix.as_deref())?
     };
-    let result = finish_install(paths, &installer, &prefix, proton, options);
+    let result = finish_install(paths, &installer, &prefix, runner_path, runtime, options);
     result.with_context(|| {
         format!(
             "Game installation in {}. Installed files and prefix have been kept",
@@ -108,15 +123,16 @@ fn finish_install(
     paths: &Paths,
     installer: &Path,
     prefix: &Path,
-    proton: PathBuf,
+    runner_path: PathBuf,
+    runtime: Runtime,
     options: InstallOptions,
 ) -> Result<()> {
-    let pinned_runner = proton
+    let pinned_runner = runner_path
         .to_str()
-        .context("Proton path is not UTF-8")?
+        .context("Runner path is not UTF-8")?
         .to_owned();
     if !launch::initialized(prefix)? {
-        launch::create_prefix(paths, Some(prefix), Some(&pinned_runner))?;
+        launch::create_prefix_with_runtime(paths, Some(prefix), runtime, Some(&pinned_runner))?;
     }
     let prefix = prefix.canonicalize()?;
     let root = wine_root(&prefix);
@@ -127,6 +143,7 @@ fn finish_install(
         installer.to_str().context("Installer path is not UTF-8")?,
         launch::Options {
             prefix: Some(prefix.clone()),
+            runtime: Some(runtime),
             runner: Some(pinned_runner.clone()),
             arguments: options.arguments,
             ..Default::default()
@@ -156,6 +173,7 @@ fn finish_install(
         Some(Prefix {
             path: prefix.clone(),
         }),
+        runtime,
     );
     file.installation = Some(Installation {
         registry_key: candidate.registry_key,
@@ -288,10 +306,26 @@ pub fn uninstall(paths: &Paths, id: &str, purge: bool) -> Result<()> {
         .as_deref()
         .context("The registry entry has no uninstaller")?;
     let (uninstaller, arguments) = uninstall_command(&root, command)?;
-    let proton = runner::resolve(
+    let default_runtime = paths.settings()?.default_runtime();
+    let runtime = file.runtime.unwrap_or_else(|| {
+        if file.runner.is_some() {
+            Runtime::Umu
+        } else {
+            default_runtime
+        }
+    });
+    let selected_runner = runner::resolve_runtime(
         paths,
+        runtime,
         file.runner.as_ref().map(|runner| runner.name.as_str()),
     )?;
+    let _runner_lease = match &selected_runner {
+        runner::ResolvedRunner::Proton(_) => None,
+        runner::ResolvedRunner::Wine(wine) => {
+            crate::wine_releases::lease(paths, &wine.runner_path())?
+        }
+    };
+    let runner_path = selected_runner.runner_path();
     let owner = if purge {
         Some(purge_owner(paths, id, &prefix)?)
     } else {
@@ -319,10 +353,11 @@ pub fn uninstall(paths: &Paths, id: &str, purge: bool) -> Result<()> {
             .context("Uninstaller path is not UTF-8")?,
         launch::Options {
             prefix: Some(prefix.clone()),
+            runtime: Some(runtime),
             runner: Some(
-                proton
+                runner_path
                     .to_str()
-                    .context("Proton path is not UTF-8")?
+                    .context("Runner path is not UTF-8")?
                     .to_owned(),
             ),
             arguments,

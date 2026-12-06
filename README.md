@@ -1,6 +1,6 @@
 # drabi
 
-drabi is a Linux command-line launcher for Windows games and installers. It uses Proton and a user-local UMU Launcher, saves one TOML file per game, and can add games to your application menu.
+drabi is a Linux command-line launcher for Windows games and installers. Choose UMU with Proton or launch directly with Wine; drabi saves one TOML file per game and can add games to your application menu.
 
 ## Install on Linux
 
@@ -75,6 +75,20 @@ Use the actual location of the installer and the game executable. drabi selects 
 
 Drabi installs UMU Launcher on first use and reuses the active copy on later launches. Run `drabi update` to check for and install a newer UMU Launcher. The first prefix creation or launch can take several minutes while UMU provisions the Steam Linux Runtime.
 
+For direct Wine, install a public Kron4ek build or register Wine already installed by your distribution. The exact build name comes from `wine list --available`; choose `wine-staging` (or another system executable) after `wine scan`.
+
+```sh
+drabi wine scan
+drabi wine list --available
+WINE_BUILD='wine-<version>-amd64' # Replace <version> with an ID from the list.
+drabi wine install "$WINE_BUILD"
+drabi prefix create "$HOME/Games/wine-prefix" --runtime wine --runner "$WINE_BUILD"
+drabi run "$HOME/Downloads/Game Setup.exe" --runtime wine \
+  --runner "$WINE_BUILD" --prefix "$HOME/Games/wine-prefix"
+```
+
+Kron4ek builds include Vanilla, Staging, and Staging-TkG variants when the public release provides a verifiable archive. Wine is invoked directly and does not provision UMU or the Steam Linux Runtime. The system must provide Wine's runtime libraries; see the [user guide](docs/user-guide.md#wine-runners-and-prefixes).
+
 ## Commands
 
 | Command | What it does |
@@ -86,7 +100,7 @@ Drabi installs UMU Launcher on first use and reuses the active copy on later lau
 | `drabi game show <id>`, `game edit <id>`, `game remove <id>` | View, edit or remove a game registration. The editor comes from `VISUAL`, `EDITOR` or `vi`. |
 | `drabi game artwork <id>` | Refresh cached SteamGridDB covers, backgrounds, logos and icons. |
 | `drabi game playtime <id>` | Show locally recorded seconds for a game with tracking enabled. |
-| `drabi run <game-id-or-exe>` | Start a game or executable and return the UMU exit status. |
+| `drabi run <game-id-or-exe>` | Start a game or executable with the selected runtime and return its exit status. |
 | `drabi game library` | Print JSON game metadata for frontend integrations such as Frabi. |
 | `drabi game session start <id>`, `game session status` | Start and inspect a managed game in the current compositor session. |
 | `drabi proton list`, `proton scan` | List local runners. `list` includes external registrations. |
@@ -96,8 +110,13 @@ Drabi installs UMU Launcher on first use and reuses the active copy on later lau
 | `drabi proton update <version-or-family>` | Install the newest release from GE, DW or UMU alongside existing versions. Steam updates its own builds. |
 | `drabi proton remove <version>` | Remove a version installed by drabi. |
 | `drabi proton register <name> <path>`, `proton unregister <name>` | Add or remove a reference to a runner installed elsewhere. |
+| `drabi wine scan`, `wine list` | Discover Wine executables, registered runners and managed Wine builds. |
+| `drabi wine list --available`, `wine search [query]` | Browse public Kron4ek Wine releases for the host architecture. |
+| `drabi wine install <version-or-latest>`, `wine update <version>` | Install a verified Wine build or a newer build of the same variant. |
+| `drabi wine remove <version>` | Remove an unused Drabi-managed Wine build. Active or referenced builds are protected. |
+| `drabi wine register <name> <path>`, `wine unregister <name>` | Register or remove a reference to Wine installed outside Drabi. |
 | `drabi prefix list`, `prefix inspect [path]`, `prefix create [path]` | List, inspect or initialize Wine prefixes. |
-| `drabi prefix winecfg [path]`, `prefix winetricks <verb>... [--prefix <path>]` | Use Wine configuration or Winetricks through the selected Proton runner. |
+| `drabi prefix winecfg [path]`, `prefix winetricks <verb>... [--prefix <path>]` | Use Wine configuration or Winetricks through the selected runtime and runner. |
 | `drabi prefix regedit [path]`, `prefix control [path]` | Open Registry Editor or Control Panel in the selected prefix. |
 | `drabi game create-shortcut <id>`, `game remove-shortcut <id>` | Create, refresh or remove an application-menu shortcut. Creation detects embedded icons and supports `--dry-run`. |
 | `drabi doctor`, `update`, `version` | Check local setup, check for a new UMU Launcher, or print the drabi version. |
@@ -117,7 +136,9 @@ The [release workflow](.github/workflows/release.yml) runs on version tags. Both
 
 ## Configuration and development
 
-Game files live in `${XDG_CONFIG_HOME:-$HOME/.config}/drabi/games`. See [config.toml](examples/config.toml) for global defaults and [demo.toml](examples/demo.toml) for a game configuration. The file stem must match the saved game ID. UMU and downloaded Proton versions live in `${XDG_DATA_HOME:-$HOME/.local/share}/drabi`.
+Game files live in `${XDG_CONFIG_HOME:-$HOME/.config}/drabi/games`. See [config.toml](examples/config.toml) for runtime-scoped defaults and [demo.toml](examples/demo.toml) for a game configuration. The file stem must match the saved game ID. UMU and managed Proton/Wine builds live in `${XDG_DATA_HOME:-$HOME/.local/share}/drabi`.
+
+Set `[default].runtime` to `umu` or `wine`. Runner defaults and external registrations live under `[runtimes.umu]` and `[runtimes.wine]`; a saved game's `--runtime` and runner override the global selection. Existing flat runner settings and saved games remain UMU-compatible.
 
 ```sh
 cargo fmt --all -- --check

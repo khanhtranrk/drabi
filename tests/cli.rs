@@ -28,6 +28,18 @@ impl Sandbox {
             .unwrap()
     }
 
+    fn drabi_with_path(&self, args: &[&str], path: &Path) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_drabi"))
+            .env("HOME", self.0.path())
+            .env("XDG_CONFIG_HOME", self.path("config"))
+            .env("XDG_DATA_HOME", self.path("data"))
+            .env("UMU_NO_PROTON", "1")
+            .env("PATH", path)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
     fn ok(&self, args: &[&str]) -> Output {
         let output = self.drabi(args);
         assert!(
@@ -610,6 +622,510 @@ esac
 }
 
 #[test]
+fn manages_verified_kron4ek_wine_releases_and_guards_removal() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let version = format!("wine-11.23-{}", kron4ek_arch());
+    write_kron4ek_fixture(&sandbox, true, None);
+    write_kron4ek_curl(&tools);
+
+    let available =
+        sandbox.drabi_with_path(&["wine", "list", "--available", "--format", "json"], &tools);
+    assert!(
+        available.status.success(),
+        "{}",
+        String::from_utf8_lossy(&available.stderr)
+    );
+    let rows: serde_json::Value = serde_json::from_slice(&available.stdout).unwrap();
+    let versions = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["version"].as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        versions.contains(&version.as_str()),
+        "available versions: {versions:?}\n{}",
+        String::from_utf8_lossy(&available.stdout)
+    );
+    assert!(versions.iter().any(|name| name.contains("staging-tkg")));
+    assert!(!versions.iter().any(|name| name.ends_with("-x86")));
+    assert!(
+        !String::from_utf8_lossy(&available.stderr)
+            .contains("managed Wine-TkG downloads are unavailable")
+    );
+
+    let search = sandbox.drabi_with_path(
+        &["wine", "search", "staging-tkg", "--format", "json"],
+        &tools,
+    );
+    assert!(search.status.success());
+    let rows: serde_json::Value = serde_json::from_slice(&search.stdout).unwrap();
+    assert_eq!(
+        rows[0]["version"],
+        format!("wine-11.23-staging-tkg-{}", kron4ek_arch())
+    );
+
+    let install = sandbox.drabi_with_path(&["wine", "install", &version], &tools);
+    assert!(
+        install.status.success(),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    let runner = sandbox.path(&format!("data/drabi/runners/wine/{version}"));
+    assert!(runner.join("bin/wine").is_file());
+    assert!(runner.join(".drabi-managed").is_file());
+    assert!(
+        String::from_utf8_lossy(&sandbox.drabi_with_path(&["wine", "list"], &tools).stdout)
+            .contains("managed")
+    );
+
+    let config = sandbox.path("config/drabi/config.toml");
+    fs::write(
+        &config,
+        format!("[runtimes.wine]\ndefault.runner = {version:?}\n"),
+    )
+    .unwrap();
+    let protected = sandbox.drabi_with_path(&["wine", "remove", &version], &tools);
+    assert!(!protected.status.success());
+    assert!(String::from_utf8_lossy(&protected.stderr).contains("default runner"));
+    assert!(runner.join("bin/wine").is_file());
+
+    fs::write(&config, "[runtimes.wine]\n").unwrap();
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    sandbox.ok(&[
+        "game",
+        "add",
+        "--id",
+        "wine-game",
+        "--name",
+        "Wine Game",
+        "--exe",
+        exe.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        &version,
+    ]);
+    let protected = sandbox.drabi_with_path(&["wine", "remove", &version], &tools);
+    assert!(!protected.status.success());
+    assert!(String::from_utf8_lossy(&protected.stderr).contains("game wine-game"));
+    assert!(runner.join("bin/wine").is_file());
+
+    sandbox.ok(&["game", "remove", "wine-game"]);
+    let prefix = sandbox.path("prefix/user.reg");
+    fs::create_dir_all(prefix.parent().unwrap()).unwrap();
+    fs::write(&prefix, "prefix data").unwrap();
+    let removed = sandbox.drabi_with_path(&["wine", "remove", &version], &tools);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(!runner.exists());
+    assert_eq!(fs::read_to_string(prefix).unwrap(), "prefix data");
+}
+
+#[test]
+fn rejects_kron4ek_wine_checksum_mismatch_without_publishing() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let version = format!("wine-11.23-{}", kron4ek_arch());
+    write_kron4ek_fixture(
+        &sandbox,
+        true,
+        Some("sha256:0000000000000000000000000000000000000000000000000000000000000000"),
+    );
+    write_kron4ek_curl(&tools);
+
+    let output = sandbox.drabi_with_path(&["wine", "install", &version], &tools);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("SHA-256 mismatch"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !sandbox
+            .path(&format!("data/drabi/runners/wine/{version}"))
+            .exists()
+    );
+}
+
+#[test]
+fn verifies_kron4ek_wine_checksum_file_when_asset_digest_is_unavailable() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let version = format!("wine-11.23-{}", kron4ek_arch());
+    write_kron4ek_fixture(&sandbox, true, Some("missing"));
+    write_kron4ek_curl(&tools);
+
+    let output = sandbox.drabi_with_path(&["wine", "install", &version], &tools);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        sandbox
+            .path(&format!("data/drabi/runners/wine/{version}/bin/wine"))
+            .is_file()
+    );
+}
+
+#[test]
+fn uses_host_winetricks_with_managed_wine_when_not_bundled() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let prefix = sandbox.path("prefix");
+    let log = sandbox.path("winetricks-log");
+    let version = format!("wine-11.23-{}", kron4ek_arch());
+    write_kron4ek_fixture(&sandbox, true, None);
+    write_kron4ek_curl(&tools);
+    let install = sandbox.drabi_with_path(&["wine", "install", &version], &tools);
+    assert!(
+        install.status.success(),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    executable(
+        &tools.join("winetricks"),
+        &format!(
+            "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$WINEPREFIX\" \"$WINE\" \"$*\" > {:?}\n",
+            log
+        ),
+    );
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+    let output = sandbox.drabi_with_path(
+        &[
+            "prefix",
+            "winetricks",
+            "--prefix",
+            prefix.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            &version,
+            "corefonts",
+        ],
+        &tools,
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(log).unwrap(),
+        format!(
+            "{}|{}|corefonts\n",
+            prefix.display(),
+            sandbox
+                .path(&format!("data/drabi/runners/wine/{version}/bin/wine"))
+                .display()
+        )
+    );
+}
+
+#[test]
+fn reports_when_public_kron4ek_tkg_builds_are_unavailable() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    write_kron4ek_fixture(&sandbox, true, None);
+    write_kron4ek_curl(&tools);
+    let mut releases: serde_json::Value =
+        serde_json::from_slice(&fs::read(sandbox.path("releases")).unwrap()).unwrap();
+    releases[0]["assets"] = serde_json::Value::Array(
+        releases[0]["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|asset| {
+                !asset["name"]
+                    .as_str()
+                    .is_some_and(|name| name.contains("staging-tkg"))
+            })
+            .cloned()
+            .collect(),
+    );
+    fs::write(sandbox.path("releases"), releases.to_string()).unwrap();
+
+    let output = sandbox.drabi_with_path(
+        &["wine", "search", "staging-tkg", "--format", "json"],
+        &tools,
+    );
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"[]\n");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("managed Wine-TkG downloads are unavailable")
+    );
+}
+
+#[test]
+fn doctor_reports_python3_for_the_umu_runtime() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    executable(&tools.join("python3"), "#!/bin/sh\nexit 0\n");
+
+    let output = sandbox.drabi_with_path(&["doctor"], &tools);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("python3: found"));
+}
+
+#[test]
+fn rejects_kron4ek_wine_archive_without_runner_helpers() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let version = format!("wine-11.23-{}", kron4ek_arch());
+    write_kron4ek_fixture(&sandbox, false, None);
+    write_kron4ek_curl(&tools);
+
+    let output = sandbox.drabi_with_path(&["wine", "install", &version], &tools);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("bin/wine"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !sandbox
+            .path(&format!("data/drabi/runners/wine/{version}"))
+            .exists()
+    );
+}
+
+#[test]
+fn prevents_removing_a_managed_wine_runner_during_launch() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let version = format!("wine-11.23-{}", kron4ek_arch());
+    write_kron4ek_fixture(&sandbox, true, None);
+    write_kron4ek_curl(&tools);
+    let installed = sandbox.drabi_with_path(&["wine", "install", &version], &tools);
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+
+    let runner = sandbox.path(&format!("data/drabi/runners/wine/{version}/bin/wine"));
+    executable(
+        &runner,
+        "#!/bin/sh\n/bin/touch \"$HOME/runner-started\"\nwhile [ ! -e \"$HOME/release-runner\" ]; do /bin/sleep 0.02; done\n",
+    );
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    let prefix = sandbox.path("prefix");
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+    let mut launch = Command::new(env!("CARGO_BIN_EXE_drabi"))
+        .env("HOME", sandbox.0.path())
+        .env("XDG_CONFIG_HOME", sandbox.path("config"))
+        .env("XDG_DATA_HOME", sandbox.path("data"))
+        .args([
+            "run",
+            exe.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            &version,
+            "--prefix",
+            prefix.to_str().unwrap(),
+        ])
+        .spawn()
+        .unwrap();
+    let ready = sandbox.path("runner-started");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !ready.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(ready.exists(), "Wine runner did not start");
+
+    let removed = sandbox.drabi_with_path(&["wine", "remove", &version], &tools);
+    assert!(
+        !removed.status.success(),
+        "runner was removed while a launch was active"
+    );
+    assert!(String::from_utf8_lossy(&removed.stderr).contains("currently in use"));
+    assert!(runner.is_file());
+
+    fs::write(sandbox.path("release-runner"), "").unwrap();
+    assert!(launch.wait().unwrap().success());
+}
+
+#[test]
+fn updates_a_managed_wine_variant_without_its_old_release_metadata() {
+    use sha2::{Digest, Sha256};
+
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let arch = kron4ek_arch();
+    write_kron4ek_fixture(&sandbox, true, None);
+    write_kron4ek_curl(&tools);
+    let new_asset = format!("wine-11.24-staging-tkg-{arch}.tar.xz");
+    let digest = format!(
+        "sha256:{:x}",
+        Sha256::digest(fs::read(sandbox.path("asset")).unwrap())
+    );
+    let release = serde_json::json!([{
+        "tag_name": "11.24",
+        "draft": false,
+        "prerelease": false,
+        "assets": [{
+            "name": new_asset,
+            "browser_download_url": format!("https://github.com/Kron4ek/Wine-Builds/releases/download/11.24/{new_asset}"),
+            "digest": digest
+        }]
+    }]);
+    fs::write(sandbox.path("releases"), release.to_string()).unwrap();
+
+    let old_name = format!("wine-11.0-staging-tkg-{arch}");
+    let old_root = sandbox.path(&format!("data/drabi/runners/wine/{old_name}"));
+    executable(&old_root.join("bin/wine"), "#!/bin/sh\nexit 0\n");
+    executable(&old_root.join("bin/wineboot"), "#!/bin/sh\nexit 0\n");
+    fs::write(old_root.join(".drabi-managed"), &old_name).unwrap();
+
+    let output = sandbox.drabi_with_path(&["wine", "update", &old_name], &tools);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        sandbox
+            .path(&format!(
+                "data/drabi/runners/wine/wine-11.24-staging-tkg-{arch}/bin/wine"
+            ))
+            .is_file()
+    );
+    assert!(old_root.join("bin/wine").is_file());
+}
+
+fn kron4ek_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "x86" => "x86",
+        _ => panic!("test expects a Kron4ek-supported host architecture"),
+    }
+}
+
+fn write_kron4ek_fixture(
+    sandbox: &Sandbox,
+    include_runner_helpers: bool,
+    digest_override: Option<&str>,
+) {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    let tag = "11.23";
+    let arch = kron4ek_arch();
+    let asset = format!("wine-{tag}-{arch}.tar.xz");
+    let mut tar = tar::Builder::new(Vec::new());
+    if include_runner_helpers {
+        for (path, contents) in [
+            (
+                format!("wine-{tag}-{arch}/bin/wine"),
+                b"#!/bin/sh\nexit 0\n".as_slice(),
+            ),
+            (
+                format!("wine-{tag}-{arch}/bin/wineboot"),
+                b"#!/bin/sh\nexit 0\n".as_slice(),
+            ),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            tar.append_data(&mut header, path, contents).unwrap();
+        }
+    } else {
+        let contents = b"not a Wine runner";
+        let mut header = tar::Header::new_gnu();
+        header.set_size(contents.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append_data(&mut header, "wrong-layout/readme", &contents[..])
+            .unwrap();
+    }
+    let tar = tar.into_inner().unwrap();
+    let mut encoder = xz2::write::XzEncoder::new(Vec::new(), 1);
+    encoder.write_all(&tar).unwrap();
+    let archive = encoder.finish().unwrap();
+    let actual_digest = format!("{:x}", Sha256::digest(&archive));
+    let digest = match digest_override {
+        Some("missing") => serde_json::Value::Null,
+        Some(digest) => serde_json::json!(digest),
+        None => serde_json::json!(format!("sha256:{actual_digest}")),
+    };
+    fs::write(sandbox.path("asset"), &archive).unwrap();
+    fs::write(
+        sandbox.path("checksums"),
+        format!("{actual_digest}  {asset}\n"),
+    )
+    .unwrap();
+    let assets = serde_json::json!([
+        {
+            "name": asset,
+            "browser_download_url": format!("https://github.com/Kron4ek/Wine-Builds/releases/download/{tag}/{asset}"),
+            "digest": digest,
+        },
+        {
+            "name": format!("wine-{tag}-staging-tkg-{arch}.tar.xz"),
+            "browser_download_url": format!("https://github.com/Kron4ek/Wine-Builds/releases/download/{tag}/wine-{tag}-staging-tkg-{arch}.tar.xz"),
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+        {
+            "name": format!("wine-{tag}-x86.tar.xz"),
+            "browser_download_url": format!("https://github.com/Kron4ek/Wine-Builds/releases/download/{tag}/wine-{tag}-x86.tar.xz"),
+            "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        },
+        {
+            "name": "sha256sums.txt",
+            "browser_download_url": format!("https://github.com/Kron4ek/Wine-Builds/releases/download/{tag}/sha256sums.txt"),
+            "digest": null,
+        }
+    ]);
+    let release = serde_json::json!({
+        "tag_name": tag,
+        "name": format!("Wine {tag}"),
+        "draft": false,
+        "prerelease": false,
+        "assets": assets,
+    });
+    fs::write(
+        sandbox.path("releases"),
+        serde_json::to_vec(&vec![release]).unwrap(),
+    )
+    .unwrap();
+}
+
+fn write_kron4ek_curl(tools: &Path) {
+    executable(
+        &tools.join("curl"),
+        r#"#!/bin/sh
+set -eu
+out=''
+url=''
+previous=''
+for arg do
+    if [ "$previous" = --output ]; then out=$arg; fi
+    url=$arg
+    previous=$arg
+done
+case $url in
+    */releases\?per_page=100) /bin/cat "$HOME/releases";;
+    */releases/download/*/sha256sums.txt) /bin/cat "$HOME/checksums";;
+    */releases/download/*) /bin/cp "$HOME/asset" "$out";;
+    *) exit 1;;
+esac
+"#,
+    );
+}
+
+#[test]
 fn wraps_a_detached_launch_and_keeps_its_log() {
     let sandbox = Sandbox::new();
     let proton = sandbox.path("runner");
@@ -895,6 +1411,589 @@ fn opens_registry_editor_and_control_panel_in_the_selected_prefix() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("uninitialized"));
         assert!(!missing.exists());
     }
+}
+
+#[test]
+fn loads_runtime_scoped_defaults_and_preserves_legacy_configurations() {
+    let sandbox = Sandbox::new();
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    let config = sandbox.path("config/drabi/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, include_str!("../examples/config.toml")).unwrap();
+    let example_runners = sandbox.ok(&["proton", "list"]);
+    assert!(String::from_utf8_lossy(&example_runners.stdout).contains("dw"));
+
+    fs::write(
+        &config,
+        r#"
+[default]
+runtime = "wine"
+prefix = "~/.wine-custom"
+
+[runtimes.umu]
+default.runner = "dw-11.0"
+
+[runtimes.umu.external_runners]
+"dw-11.0" = "~/proton"
+
+[runtimes.wine]
+default.runner = "wine-staging"
+
+[runtimes.wine.external_runners]
+wine-staging = "~/wine"
+"#,
+    )
+    .unwrap();
+
+    let runners = sandbox.ok(&["proton", "list"]);
+    let runners = String::from_utf8(runners.stdout).unwrap();
+    assert!(runners.contains("dw-11.0"));
+    assert!(!runners.contains("wine-staging"));
+
+    sandbox.ok(&[
+        "game",
+        "add",
+        "--id",
+        "wine-game",
+        "--name",
+        "Wine Game",
+        "--exe",
+        exe.to_str().unwrap(),
+    ]);
+    let game = sandbox.ok(&["game", "show", "wine-game", "--format", "json"]);
+    assert!(String::from_utf8_lossy(&game.stdout).contains("\"runtime\": \"wine\""));
+
+    fs::write(
+        &config,
+        "default_runner = \"legacy-proton\"\ndefault_prefix = \"~/.wine\"\n[external_runners]\nlegacy-proton = \"~/proton\"\n",
+    )
+    .unwrap();
+    let legacy_runners = sandbox.ok(&["proton", "list"]);
+    assert!(String::from_utf8_lossy(&legacy_runners.stdout).contains("legacy-proton"));
+    let additional_proton = sandbox.path("additional-proton");
+    executable(&additional_proton.join("proton"), "#!/bin/sh\nexit 0\n");
+    sandbox.ok(&[
+        "proton",
+        "register",
+        "additional",
+        additional_proton.to_str().unwrap(),
+    ]);
+    let migrated_config = fs::read_to_string(&config).unwrap();
+    assert!(migrated_config.contains("[default]"));
+    assert!(migrated_config.contains("prefix = \"~/.wine\""));
+    assert!(migrated_config.contains("legacy-proton"));
+    assert!(!migrated_config.contains("default_runner ="));
+    assert!(!migrated_config.contains("[external_runners]"));
+
+    let legacy_game = sandbox.path("config/drabi/games/legacy-game.toml");
+    fs::write(
+        &legacy_game,
+        format!(
+            "[game]\nid = \"legacy-game\"\nname = \"Legacy Game\"\nexe = {:?}\n\n[runner]\nname = \"legacy-proton\"\n",
+            exe
+        ),
+    )
+    .unwrap();
+    let legacy_game = sandbox.ok(&["game", "show", "legacy-game"]);
+    assert!(String::from_utf8_lossy(&legacy_game.stdout).contains("name = \"legacy-proton\""));
+}
+
+#[test]
+fn scans_and_registers_wine_builds_separately_from_proton() {
+    let sandbox = Sandbox::new();
+    let system_bin = sandbox.path("system-bin");
+    let winehq = system_bin.join("wine-staging");
+    executable(&winehq, "#!/bin/sh\nexit 0\n");
+    let scan = sandbox.drabi_with_path(&["wine", "scan"], &system_bin);
+    assert!(
+        scan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scan.stderr)
+    );
+    assert!(String::from_utf8_lossy(&scan.stdout).contains("wine-staging"));
+
+    let managed = sandbox.path("data/drabi/runners/wine/kron4ek-staging");
+    let managed_wine = managed.join("bin/wine");
+    executable(&managed_wine, "#!/bin/sh\nexit 0\n");
+    let scan = sandbox.ok(&["wine", "scan"]);
+    assert!(String::from_utf8_lossy(&scan.stdout).contains("kron4ek-staging"));
+
+    let invalid_root = sandbox.path("not-a-wine-build");
+    fs::create_dir_all(&invalid_root).unwrap();
+    let rejected = sandbox.drabi(&[
+        "wine",
+        "register",
+        "invalid-root",
+        invalid_root.to_str().unwrap(),
+    ]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Missing executable bin/wine"));
+    assert!(!sandbox.path("config/drabi/config.toml").exists());
+
+    sandbox.ok(&["wine", "register", "winehq", managed.to_str().unwrap()]);
+    sandbox.ok(&[
+        "wine",
+        "register",
+        "winehq-binary",
+        winehq.to_str().unwrap(),
+    ]);
+    let config = fs::read_to_string(sandbox.path("config/drabi/config.toml")).unwrap();
+    assert!(config.contains("[runtimes.wine"));
+    assert!(config.contains("winehq"));
+    assert!(config.contains("winehq-binary"));
+    let proton = sandbox.ok(&["proton", "list"]);
+    assert!(!String::from_utf8_lossy(&proton.stdout).contains("winehq"));
+
+    sandbox.ok(&["wine", "unregister", "winehq"]);
+    sandbox.ok(&["wine", "unregister", "winehq-binary"]);
+    let config = fs::read_to_string(sandbox.path("config/drabi/config.toml")).unwrap();
+    assert!(!config.contains("winehq"));
+}
+
+#[test]
+fn launches_with_wine_and_uses_wine_prefix_tools_without_umu() {
+    let sandbox = Sandbox::new();
+    let wine_root = sandbox.path("wine-build");
+    let wine_log = sandbox.path("wine-invocations");
+    executable(
+        &wine_root.join("bin/wine"),
+        &format!(
+            "#!/bin/sh\nprintf 'wine:%s:%s\\n' \"$WINEPREFIX\" \"$*\" >> {:?}\nexit 19\n",
+            wine_log
+        ),
+    );
+    executable(
+        &wine_root.join("bin/wineboot"),
+        &format!(
+            "#!/bin/sh\nprintf 'wineboot:%s:%s\\n' \"$WINEPREFIX\" \"$*\" >> {:?}\nmkdir -p \"$WINEPREFIX/drive_c\"\ntouch \"$WINEPREFIX/system.reg\"\n",
+            wine_log
+        ),
+    );
+    executable(
+        &wine_root.join("bin/winetricks"),
+        &format!(
+            "#!/bin/sh\nprintf 'winetricks:%s:%s:%s\\n' \"$WINEPREFIX\" \"$WINE\" \"$*\" >> {:?}\n",
+            wine_log
+        ),
+    );
+    sandbox.ok(&[
+        "wine",
+        "register",
+        "wine-build",
+        wine_root.to_str().unwrap(),
+    ]);
+    let config = sandbox.path("config/drabi/config.toml");
+    let config_body = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("[default]\nruntime = \"wine\"\n\n{config_body}"),
+    )
+    .unwrap();
+
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    let prefix = sandbox.path("prefix");
+    let created = sandbox.ok(&[
+        "prefix",
+        "create",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "wine-build",
+    ]);
+    assert!(String::from_utf8_lossy(&created.stdout).contains("Created prefix"));
+    assert!(
+        fs::read_to_string(&wine_log)
+            .unwrap()
+            .contains(&format!("wineboot:{}:--init", prefix.display()))
+    );
+    fs::remove_file(&wine_log).unwrap();
+
+    let dry_run = sandbox.ok(&[
+        "run",
+        exe.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "wine-build",
+        "--prefix",
+        prefix.to_str().unwrap(),
+        "--dry-run",
+    ]);
+    let dry_run = String::from_utf8_lossy(&dry_run.stdout);
+    assert!(dry_run.contains(&format!(
+        "Command argv: [\"{}\"",
+        wine_root.join("bin/wine").display()
+    )));
+    assert!(dry_run.contains(&format!("WINEPREFIX={}", prefix.display())));
+    assert!(dry_run.contains("Runtime: wine"));
+    assert!(!sandbox.path("data/drabi/umu").exists());
+    assert!(!wine_log.exists());
+    let global_runtime = sandbox.ok(&[
+        "run",
+        exe.to_str().unwrap(),
+        "--prefix",
+        prefix.to_str().unwrap(),
+        "--dry-run",
+    ]);
+    assert!(String::from_utf8_lossy(&global_runtime.stdout).contains("Runtime: wine"));
+
+    for (command, expected) in [
+        ("winecfg", "winecfg"),
+        ("regedit", "regedit"),
+        ("control", "control"),
+    ] {
+        let output = sandbox.drabi(&[
+            "prefix",
+            command,
+            prefix.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            "wine-build",
+        ]);
+        assert_eq!(output.status.code(), Some(19));
+        assert!(
+            fs::read_to_string(&wine_log)
+                .unwrap()
+                .contains(&format!("wine:{}:{expected}", prefix.display()))
+        );
+    }
+
+    sandbox.ok(&[
+        "prefix",
+        "winetricks",
+        "--prefix",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "wine-build",
+        "corefonts",
+    ]);
+    assert!(fs::read_to_string(&wine_log).unwrap().contains(&format!(
+        "winetricks:{}:{}:corefonts",
+        prefix.display(),
+        wine_root.join("bin/wine").display()
+    )));
+    assert_eq!(
+        sandbox
+            .drabi(&[
+                "run",
+                exe.to_str().unwrap(),
+                "--runtime",
+                "wine",
+                "--runner",
+                "wine-build",
+                "--prefix",
+                prefix.to_str().unwrap(),
+            ])
+            .status
+            .code(),
+        Some(19)
+    );
+    assert!(!sandbox.path("data/drabi/umu").exists());
+}
+
+#[test]
+fn external_wine_uses_wineboot_from_host_path() {
+    let sandbox = Sandbox::new();
+    let system_bin = sandbox.path("system-bin");
+    let wine = system_bin.join("wine-staging");
+    let log = sandbox.path("wineboot-log");
+    executable(&wine, "#!/bin/sh\nexit 0\n");
+    executable(
+        &system_bin.join("wineboot"),
+        &format!(
+            "#!/bin/sh\nprintf '%s:%s\\n' \"$WINEPREFIX\" \"$*\" > {:?}\n/bin/mkdir -p \"$WINEPREFIX/drive_c\"\n/usr/bin/touch \"$WINEPREFIX/system.reg\"\n",
+            log
+        ),
+    );
+    sandbox.ok(&["wine", "register", "system-wine", wine.to_str().unwrap()]);
+
+    let prefix = sandbox.path("system-prefix");
+    let output = sandbox.drabi_with_path(
+        &[
+            "prefix",
+            "create",
+            prefix.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            "system-wine",
+        ],
+        &system_bin,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(log).unwrap(),
+        format!("{}:--init\n", prefix.display())
+    );
+    assert!(!sandbox.path("data/drabi/umu").exists());
+}
+
+#[test]
+fn rejects_proton_and_wine_runner_runtime_mismatches_before_launch() {
+    let sandbox = Sandbox::new();
+    let proton = sandbox.path("proton");
+    executable(&proton.join("proton"), "#!/bin/sh\nexit 0\n");
+    let wine_root = sandbox.path("wine-build");
+    executable(&wine_root.join("bin/wine"), "#!/bin/sh\nexit 0\n");
+    sandbox.ok(&[
+        "proton",
+        "register",
+        "proton-build",
+        proton.to_str().unwrap(),
+    ]);
+    sandbox.ok(&[
+        "wine",
+        "register",
+        "wine-build",
+        wine_root.to_str().unwrap(),
+    ]);
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    let prefix = sandbox.path("prefix");
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+
+    for (runtime, runner, expected) in [
+        ("wine", "proton-build", "belongs to Proton"),
+        ("umu", "wine-build", "belongs to Wine"),
+    ] {
+        let output = sandbox.drabi(&[
+            "run",
+            exe.to_str().unwrap(),
+            "--runtime",
+            runtime,
+            "--runner",
+            runner,
+            "--prefix",
+            prefix.to_str().unwrap(),
+        ]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
+    }
+    assert!(!sandbox.path("data/drabi/umu").exists());
+}
+
+#[test]
+fn persists_game_runtime_and_allows_explicit_runtime_override() {
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(sandbox.path("config/drabi")).unwrap();
+    fs::write(
+        sandbox.path("config/drabi/config.toml"),
+        "[default]\nruntime = \"wine\"\n",
+    )
+    .unwrap();
+    let wine_root = sandbox.path("wine-build");
+    executable(&wine_root.join("bin/wine"), "#!/bin/sh\nexit 0\n");
+    sandbox.ok(&[
+        "wine",
+        "register",
+        "wine-build",
+        wine_root.to_str().unwrap(),
+    ]);
+    let proton = sandbox.path("proton-build");
+    executable(&proton.join("proton"), "#!/bin/sh\nexit 0\n");
+    sandbox.ok(&[
+        "proton",
+        "register",
+        "proton-build",
+        proton.to_str().unwrap(),
+    ]);
+
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    let prefix = sandbox.path("prefix");
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+    let mismatch = sandbox.drabi(&[
+        "game",
+        "add",
+        "--id",
+        "mismatch",
+        "--name",
+        "Mismatch",
+        "--exe",
+        exe.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "proton-build",
+    ]);
+    assert!(!mismatch.status.success());
+    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("belongs to Proton"));
+    assert!(!sandbox.path("config/drabi/games/mismatch.toml").exists());
+
+    sandbox.ok(&[
+        "game",
+        "add",
+        "--id",
+        "wine-game",
+        "--name",
+        "Wine Game",
+        "--exe",
+        exe.to_str().unwrap(),
+        "--prefix",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "wine-build",
+    ]);
+    let game = sandbox.ok(&["game", "show", "wine-game", "--format", "json"]);
+    let game: serde_json::Value = serde_json::from_slice(&game.stdout).unwrap();
+    assert_eq!(game["runtime"], "wine");
+
+    let saved = sandbox.ok(&["run", "wine-game", "--dry-run"]);
+    let saved = String::from_utf8_lossy(&saved.stdout);
+    assert!(saved.contains("Runtime: wine"));
+    assert!(saved.contains(&wine_root.join("bin/wine").display().to_string()));
+
+    let overridden = sandbox.ok(&[
+        "run",
+        "wine-game",
+        "--runtime",
+        "umu",
+        "--runner",
+        "proton-build",
+        "--dry-run",
+    ]);
+    let overridden = String::from_utf8_lossy(&overridden.stdout);
+    assert!(overridden.contains("Runtime: umu"));
+    assert!(overridden.contains(&format!("PROTONPATH={}", proton.display())));
+
+    let legacy_game = sandbox.path("config/drabi/games/legacy-game.toml");
+    fs::write(
+        &legacy_game,
+        format!(
+            "[game]\nid = \"legacy-game\"\nname = \"Legacy Game\"\nexe = {:?}\n\n[runner]\nname = \"proton-build\"\n\n[prefix]\npath = {:?}\n",
+            exe, prefix
+        ),
+    )
+    .unwrap();
+    let legacy = sandbox.ok(&["run", "legacy-game", "--dry-run"]);
+    let legacy = String::from_utf8_lossy(&legacy.stdout);
+    assert!(legacy.contains("Runtime: umu"));
+    assert!(legacy.contains(&format!("PROTONPATH={}", proton.display())));
+}
+
+#[test]
+fn game_install_and_uninstall_use_the_saved_wine_runtime() {
+    let sandbox = Sandbox::new();
+    let wine_root = sandbox.path("wine-build");
+    let wine_log = sandbox.path("wine.log");
+    executable(
+        &wine_root.join("bin/wine"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+case "$1" in
+    */Setup.exe)
+        mkdir -p "$WINEPREFIX/drive_c/Games/Sample"
+        cp "$HOME/payload" "$WINEPREFIX/drive_c/Games/Sample/Sample.exe"
+        cp "$HOME/payload" "$WINEPREFIX/drive_c/Games/Sample/unins000.exe"
+        cp "$HOME/registry" "$WINEPREFIX/user.reg"
+        printf 'installer:%s\n' "$WINEPREFIX" >> {:?}
+        ;;
+    */unins000.exe)
+        [ "$#" = 2 ] && [ "$2" = '/confirm=Sample Game' ]
+        rm "$WINEPREFIX/user.reg" "$WINEPREFIX/drive_c/Games/Sample/Sample.exe"
+        printf 'uninstaller:%s\n' "$WINEPREFIX" >> {:?}
+        ;;
+    *) exit 99 ;;
+esac
+"#,
+            wine_log, wine_log
+        ),
+    );
+    executable(
+        &wine_root.join("bin/wineboot"),
+        r#"#!/bin/sh
+mkdir -p "$WINEPREFIX/drive_c"
+printf 'WINE REGISTRY Version 2\n' > "$WINEPREFIX/system.reg"
+"#,
+    );
+    sandbox.ok(&[
+        "wine",
+        "register",
+        "wine-build",
+        wine_root.to_str().unwrap(),
+    ]);
+    fs::write(sandbox.path("Setup.exe"), "").unwrap();
+    discovery_pe(&sandbox.path("payload"));
+    fs::write(
+        sandbox.path("registry"),
+        r#"WINE REGISTRY Version 2
+[Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Sample] 123
+"DisplayName"="Sample Game"
+"DisplayVersion"="1.2.3"
+"Publisher"="Sample Studio"
+"InstallLocation"="C:\\Games\\Sample"
+"UninstallString"="\"C:\\Games\\Sample\\unins000.exe\" \"/confirm=Sample Game\""
+"#,
+    )
+    .unwrap();
+
+    let prefix = sandbox.path("Wine Prefix");
+    sandbox.ok(&[
+        "game",
+        "install",
+        sandbox.path("Setup.exe").to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "wine-build",
+        "--prefix",
+        prefix.to_str().unwrap(),
+        "--id",
+        "wine-sample",
+    ]);
+    let shown = sandbox.ok(&["game", "show", "wine-sample", "--format", "json"]);
+    let game: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(game["runtime"], "wine");
+    assert_eq!(
+        game["runner"]["name"].as_str().unwrap(),
+        wine_root.to_str().unwrap()
+    );
+    assert!(
+        fs::read_to_string(&wine_log)
+            .unwrap()
+            .contains(&format!("installer:{}", prefix.display()))
+    );
+
+    let mut uninstall = Command::new(env!("CARGO_BIN_EXE_drabi"));
+    uninstall
+        .env("HOME", sandbox.0.path())
+        .env("XDG_CONFIG_HOME", sandbox.path("config"))
+        .env("XDG_DATA_HOME", sandbox.path("data"))
+        .args(["game", "uninstall", "wine-sample"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = uninstall.spawn().unwrap();
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(b"yes\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        fs::read_to_string(&wine_log)
+            .unwrap()
+            .contains(&format!("uninstaller:{}", prefix.display()))
+    );
+    assert!(!sandbox.path("config/drabi/games/wine-sample.toml").exists());
+    assert!(!sandbox.path("data/drabi/umu").exists());
 }
 
 #[test]
@@ -1229,6 +2328,50 @@ fn game_help_and_completions_expose_the_new_namespace() {
         assert!(completion.contains(command));
     }
     assert!(!sandbox.drabi(&["desktop", "--help"]).status.success());
+}
+
+#[test]
+fn wine_help_and_completions_include_release_management() {
+    let sandbox = Sandbox::new();
+    let help = sandbox.ok(&["wine", "--help"]);
+    let help = String::from_utf8(help.stdout).unwrap();
+    let completion = sandbox.ok(&["completions", "zsh"]);
+    let completion = String::from_utf8(completion.stdout).unwrap();
+    for command in ["list", "search", "install", "update", "remove"] {
+        assert!(help.contains(command));
+        assert!(completion.contains(command));
+    }
+}
+
+#[test]
+fn doctor_checks_the_selected_wine_runtime_without_requiring_umu() {
+    let sandbox = Sandbox::new();
+    let wine = sandbox.path("runners/wine-staging");
+    let tools = sandbox.path("tools");
+    executable(&wine, "#!/bin/sh\nexit 0\n");
+    executable(&tools.join("curl"), "#!/bin/sh\nexit 0\n");
+    executable(&tools.join("wineboot"), "#!/bin/sh\nexit 0\n");
+    fs::create_dir_all(sandbox.path("config/drabi")).unwrap();
+    fs::write(
+        sandbox.path("config/drabi/config.toml"),
+        format!(
+            "[default]\nruntime = \"wine\"\n\n[runtimes.wine]\ndefault.runner = \"host-wine\"\nexternal_runners.host-wine = {:?}\n",
+            wine
+        ),
+    )
+    .unwrap();
+
+    let output = sandbox.drabi_with_path(&["doctor"], &tools);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Runtime: wine"));
+    assert!(stdout.contains("Wine:"));
+    assert!(stdout.contains("UMU: not required"));
+    assert!(!stdout.contains("python3:"));
 }
 
 #[test]

@@ -385,8 +385,8 @@ fn install_release(paths: &Paths, source: Source, tag: Option<&str>) -> Result<(
     ensure!(
         !paths
             .settings()?
-            .external_runners
-            .contains_key(&release.tag_name),
+            .runtime_settings(crate::config::Runtime::Umu)
+            .is_some_and(|settings| settings.external_runners.contains_key(&release.tag_name)),
         "An external runner already uses {}",
         release.tag_name
     );
@@ -426,8 +426,8 @@ fn install_release(paths: &Paths, source: Source, tag: Option<&str>) -> Result<(
     ensure!(
         !paths
             .settings()?
-            .external_runners
-            .contains_key(&release.tag_name),
+            .runtime_settings(crate::config::Runtime::Umu)
+            .is_some_and(|settings| settings.external_runners.contains_key(&release.tag_name)),
         "An external runner already uses {}",
         release.tag_name
     );
@@ -539,13 +539,20 @@ pub fn remove(paths: &Paths, name: &str) -> Result<()> {
                     .is_ok_and(|value| value.starts_with(&canonical)))
     };
     ensure!(
-        !settings.default_runner.as_deref().is_some_and(references),
+        !settings
+            .runtime_settings(crate::config::Runtime::Umu)
+            .and_then(|settings| settings.default.runner.as_deref())
+            .is_some_and(references),
         "{name} is selected as the default runner"
     );
-    for (alias, location) in settings.external_runners {
+    for (alias, location) in settings
+        .runtime_settings(crate::config::Runtime::Umu)
+        .into_iter()
+        .flat_map(|settings| settings.external_runners.iter())
+    {
         ensure!(
             !paths
-                .absolute(&location)?
+                .absolute(location)?
                 .canonicalize()
                 .is_ok_and(|value| value.starts_with(&canonical)),
             "{name} is referenced by external registration {alias}"
@@ -554,10 +561,11 @@ pub fn remove(paths: &Paths, name: &str) -> Result<()> {
     for id in crate::game_ids(paths)? {
         let game = paths.load_game(&id)?;
         ensure!(
-            !game
-                .runner
-                .as_ref()
-                .is_some_and(|runner| references(&runner.name)),
+            game.runtime.unwrap_or_default() != crate::config::Runtime::Umu
+                || !game
+                    .runner
+                    .as_ref()
+                    .is_some_and(|runner| references(&runner.name)),
             "{name} is selected by game {id}"
         );
     }
