@@ -1,5 +1,5 @@
 use crate::{
-    config::{GameFile, Paths, validate_env},
+    config::{GameFile, Paths, Runtime, validate_env},
     lifecycle, performance, releases, runner, runtime,
 };
 use anyhow::{Context, Result, ensure};
@@ -14,10 +14,13 @@ use std::{
 
 #[derive(Args, Default)]
 pub struct Options {
+    /// Select UMU with Proton or launch directly with Wine.
+    #[arg(long, value_enum)]
+    pub runtime: Option<Runtime>,
     /// Use the specified Wine prefix directory.
     #[arg(long)]
     pub prefix: Option<PathBuf>,
-    /// Select a Proton runner by name or path.
+    /// Select a runner for the chosen runtime by name or path.
     #[arg(long)]
     pub runner: Option<String>,
     /// Override the UMU game ID used for Proton fixes.
@@ -67,13 +70,13 @@ pub struct Options {
 pub fn prefix_path(paths: &Paths, requested: Option<&Path>) -> Result<PathBuf> {
     match requested {
         Some(path) => paths.absolute(path),
-        None => match paths.settings()?.default_prefix {
+        None => match paths.settings()?.default_prefix() {
             Some(path) => {
                 ensure!(
                     path.is_absolute() || path.starts_with("~"),
-                    "default_prefix must be an absolute or ~/ path"
+                    "default.prefix must be an absolute or ~/ path"
                 );
-                paths.absolute(&path)
+                paths.absolute(path)
             }
             None => Ok(paths.home.join(".wine")),
         },
@@ -172,20 +175,35 @@ fn run_target(
         directory.display()
     );
 
+    let settings = paths.settings()?;
+    let saved_runtime = game.as_ref().map(|file| {
+        file.runtime.unwrap_or_else(|| {
+            if file.runner.is_some() {
+                Runtime::Umu
+            } else {
+                settings.default_runtime()
+            }
+        })
+    });
+    let selected_runtime = options
+        .runtime
+        .or(saved_runtime)
+        .unwrap_or_else(|| settings.default_runtime());
+    let saved_runner = if saved_runtime == Some(selected_runtime) {
+        game.as_ref()
+            .and_then(|file| file.runner.as_ref())
+            .map(|runner| runner.name.as_str())
+    } else {
+        None
+    };
+    let selected_runner = options.runner.as_deref().or(saved_runner);
+    let resolved_runner = runner::resolve_runtime(paths, selected_runtime, selected_runner)?;
     let prefix = prefix_path(
         paths,
         options.prefix.as_deref().or_else(|| {
             game.as_ref()
                 .and_then(|file| file.prefix.as_ref())
                 .map(|prefix| prefix.path.as_path())
-        }),
-    )?;
-    let proton = runner::resolve(
-        paths,
-        options.runner.as_deref().or_else(|| {
-            game.as_ref()
-                .and_then(|file| file.runner.as_ref())
-                .map(|runner| runner.name.as_str())
         }),
     )?;
 
@@ -217,44 +235,78 @@ fn run_target(
         environment.insert(key.to_owned(), value.to_owned());
     }
 
-    add_compatibility_runtimes(paths, &mut environment);
+    if matches!(&resolved_runner, runner::ResolvedRunner::Proton(_)) {
+        add_compatibility_runtimes(paths, &mut environment);
+    }
     let mut argv = vec![exe.into_os_string()];
     argv.extend(arguments.into_iter().map(OsString::from));
-    let umu = if options.dry_run {
-        let active = runtime::entry(paths);
-        active.canonicalize().unwrap_or(active)
-    } else {
-        check_prefix(&prefix)?;
-        let umu = runtime::ensure_installed(paths)?;
-        check_prefix(&prefix)?;
-        umu
-    };
-    let mut command = match wrappers.split_first() {
-        Some((program, args)) => {
-            let mut command = runtime_command(program, &prefix, &proton);
-            command.args(args).arg(&umu);
-            command
+    let (mut command, umu) = match &resolved_runner {
+        runner::ResolvedRunner::Proton(proton) => {
+            let umu = if options.dry_run {
+                let active = runtime::entry(paths);
+                active.canonicalize().unwrap_or(active)
+            } else {
+                check_prefix(&prefix)?;
+                let umu = runtime::ensure_installed(paths)?;
+                check_prefix(&prefix)?;
+                umu
+            };
+            let command = match wrappers.split_first() {
+                Some((program, args)) => {
+                    let mut command = runtime_command(program, &prefix, proton);
+                    command.args(args).arg(&umu);
+                    command
+                }
+                None => umu_command(&umu, &prefix, proton),
+            };
+            (command, Some(umu))
         }
-        None => umu_command(&umu, &prefix, &proton),
+        runner::ResolvedRunner::Wine(wine) => {
+            check_prefix(&prefix)?;
+            let command = match wrappers.split_first() {
+                Some((program, args)) => {
+                    let mut command = wine_runtime_command(program, &prefix);
+                    command.args(args).arg(&wine.executable);
+                    command
+                }
+                None => wine_command(wine, &prefix),
+            };
+            (command, None)
+        }
     };
     command
         .current_dir(&directory)
         .args(&argv)
         .envs(&environment)
-        .env_remove(crate::artwork::KEY_ENV)
-        .env("GAMEID", &game_id)
-        .env("STORE", &store);
+        .env_remove(crate::artwork::KEY_ENV);
+    if umu.is_some() {
+        command.env("GAMEID", &game_id).env("STORE", &store);
+    }
     if options.dry_run {
         let command_argv = std::iter::once(command.get_program())
             .chain(command.get_args())
             .collect::<Vec<_>>();
         println!("Command argv: {command_argv:?}");
         println!("Working directory: {}", directory.display());
+        println!(
+            "Runtime: {}",
+            match selected_runtime {
+                Runtime::Umu => "umu",
+                Runtime::Wine => "wine",
+            }
+        );
         println!("Mode: {}", if detached { "detached" } else { "managed" });
         println!("WINEPREFIX={}", prefix.display());
-        println!("PROTONPATH={}", proton.display());
-        println!("GAMEID={game_id:?}");
-        println!("STORE={store:?}");
+        match &resolved_runner {
+            runner::ResolvedRunner::Proton(proton) => {
+                println!("PROTONPATH={}", proton.display());
+                println!("GAMEID={game_id:?}");
+                println!("STORE={store:?}");
+            }
+            runner::ResolvedRunner::Wine(wine) => {
+                println!("Wine executable: {}", wine.executable.display());
+            }
+        }
         if options.show_env {
             for (key, value) in &environment {
                 println!("{key}={value:?}");
@@ -272,13 +324,18 @@ fn run_target(
                 environment.keys().collect::<Vec<_>>()
             );
         }
-        if !runner::executable(&umu) {
+        if umu.as_ref().is_some_and(|umu| !runner::executable(umu)) {
             println!("UMU will be installed on the first real launch.");
         }
         check_prefix(&prefix)?;
         return Ok(0);
     }
-    let runner_lease = releases::lease(paths, &proton)?;
+    let runner_lease = match &resolved_runner {
+        runner::ResolvedRunner::Proton(proton) => releases::lease(paths, proton)?,
+        runner::ResolvedRunner::Wine(wine) => {
+            crate::wine_releases::lease(paths, &wine.runner_path())?
+        }
+    };
     if detached {
         let code = lifecycle::detach(paths, command, runner_lease)?;
         if code == 0 {
@@ -317,7 +374,10 @@ fn run_target(
             lifecycle::note_launch(paths, id.as_deref());
             child.wait()
         })
-        .context("Starting the managed UMU launcher");
+        .context(match selected_runtime {
+            Runtime::Umu => "Starting the managed UMU launcher",
+            Runtime::Wine => "Starting Wine",
+        });
     let code = match status {
         Ok(status) => status_code(status),
         Err(error) => {
@@ -394,11 +454,19 @@ pub fn check_prefix(prefix: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn create_prefix(paths: &Paths, prefix: Option<&Path>, runner: Option<&str>) -> Result<i32> {
+pub fn create_prefix_with_runtime(
+    paths: &Paths,
+    prefix: Option<&Path>,
+    runtime: Runtime,
+    selection: Option<&str>,
+) -> Result<i32> {
     let prefix = prefix_path(paths, prefix)?;
     check_creatable_prefix(&prefix)?;
-    let proton = runner::resolve(paths, runner)?;
-    let umu = runtime::ensure_installed(paths)?;
+    let resolved = runner::resolve_runtime(paths, runtime, selection)?;
+    let umu = match &resolved {
+        runner::ResolvedRunner::Proton(_) => Some(runtime::ensure_installed(paths)?),
+        runner::ResolvedRunner::Wine(_) => None,
+    };
     fs::create_dir_all(&paths.data)?;
     let lock = File::options()
         .create(true)
@@ -407,25 +475,51 @@ pub fn create_prefix(paths: &Paths, prefix: Option<&Path>, runner: Option<&str>)
         .open(paths.data.join(".prefix-create.lock"))?;
     lock.lock()?;
     check_creatable_prefix(&prefix)?;
-    let _runner_lease = releases::lease(paths, &proton)?;
-    let mut command = umu_command(&umu, &prefix, &proton);
-    command.arg("");
-    let code = exit_code(command)?;
-    // UMU's empty target can initialize the prefix before Proton reports a missing executable.
-    if initialized(&prefix)? {
-        if let Err(error) = crate::prefixes::remember(paths, &prefix) {
-            eprintln!("warning: could not record prefix location: {error:#}");
+    match resolved {
+        runner::ResolvedRunner::Proton(proton) => {
+            let _runner_lease = releases::lease(paths, &proton)?;
+            let umu = umu
+                .as_deref()
+                .context("UMU runtime was not prepared for the Proton runner")?;
+            let mut command = umu_command(umu, &prefix, &proton);
+            command.arg("");
+            let code = exit_code(command)?;
+            // UMU's empty target can initialize the prefix before Proton reports a missing executable.
+            if initialized(&prefix)? {
+                if let Err(error) = crate::prefixes::remember(paths, &prefix) {
+                    eprintln!("warning: could not record prefix location: {error:#}");
+                }
+                println!("Created prefix at {}", prefix.display());
+                return Ok(0);
+            }
+            if code != 0 {
+                anyhow::bail!(
+                    "UMU exited with code {code} without initializing {}. Inspect the partial directory or choose a new empty path",
+                    prefix.display()
+                );
+            }
         }
-        println!("Created prefix at {}", prefix.display());
-        return Ok(0);
-    }
-    if code != 0 {
-        anyhow::bail!(
-            "UMU exited with code {code} without initializing {}. Inspect the partial directory or choose a new empty path",
-            prefix.display()
-        );
+        runner::ResolvedRunner::Wine(wine) => {
+            let _runner_lease = crate::wine_releases::lease(paths, &wine.runner_path())?;
+            let wineboot = wine
+                .helper("wineboot")
+                .context("No wineboot helper found for the selected Wine runner")?;
+            let mut command = wine_runtime_command(wineboot.as_os_str(), &prefix);
+            command.arg("--init");
+            let code = exit_code_for_runtime(command, Runtime::Wine)?;
+            if code != 0 {
+                anyhow::bail!(
+                    "wineboot exited with code {code} without initializing {}. Inspect the partial directory or choose a new empty path",
+                    prefix.display()
+                );
+            }
+        }
     }
     check_prefix(&prefix)?;
+    if let Err(error) = crate::prefixes::remember(paths, &prefix) {
+        eprintln!("warning: could not record prefix location: {error:#}");
+    }
+    println!("Created prefix at {}", prefix.display());
     Ok(0)
 }
 
@@ -447,6 +541,33 @@ fn check_creatable_prefix(prefix: &Path) -> Result<()> {
 
 pub fn umu_command(umu: &Path, prefix: &Path, proton: &Path) -> Command {
     runtime_command(umu.as_os_str(), prefix, proton)
+}
+
+pub fn wine_command(wine: &crate::wine_runner::WineRunner, prefix: &Path) -> Command {
+    wine_runtime_command(wine.executable.as_os_str(), prefix)
+}
+
+pub fn wine_runtime_command(program: &OsStr, prefix: &Path) -> Command {
+    let mut command = Command::new(program);
+    for (key, _) in std::env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"UMU_")
+            || matches!(
+                key.to_str(),
+                Some(
+                    "PROTONPATH"
+                        | "PROTON_VERB"
+                        | "STEAM_COMPAT_DATA_PATH"
+                        | "STEAM_COMPAT_INSTALL_PATH"
+                        | "GAMEID"
+                        | "STORE"
+                )
+            )
+        {
+            command.env_remove(key);
+        }
+    }
+    command.env("WINEPREFIX", prefix);
+    command
 }
 
 fn runtime_command(program: &OsStr, prefix: &Path, proton: &Path) -> Command {
@@ -471,6 +592,16 @@ fn runtime_command(program: &OsStr, prefix: &Path, proton: &Path) -> Command {
 
 pub fn exit_code(mut command: Command) -> Result<i32> {
     managed_status(&mut command).map(status_code)
+}
+
+pub fn exit_code_for_runtime(mut command: Command, runtime: Runtime) -> Result<i32> {
+    command
+        .status()
+        .map(status_code)
+        .with_context(|| match runtime {
+            Runtime::Umu => "Starting the managed UMU launcher",
+            Runtime::Wine => "Starting Wine",
+        })
 }
 
 fn managed_status(command: &mut Command) -> Result<ExitStatus> {

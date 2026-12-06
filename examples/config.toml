@@ -1,7 +1,16 @@
 # Save as ${XDG_CONFIG_HOME:-$HOME/.config}/drabi/config.toml.
-default_runner = "dw"
-# Omit default_prefix to use ~/.wine.
-default_prefix = "~/.wine"
+[default]
+runtime = "umu"
+prefix = "~/.wine"
 
-[external_runners]
+[runtimes.umu]
+default.runner = "dw"
+
+[runtimes.umu.external_runners]
 dw = "~/.local/share/Steam/compatibilitytools.d/DW-Proton Latest"
+
+[runtimes.wine]
+default.runner = "wine-staging"
+
+[runtimes.wine.external_runners]
+wine-staging = "/usr/bin/wine-staging"

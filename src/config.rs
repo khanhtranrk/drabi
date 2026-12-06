@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
+use clap::ValueEnum;
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -14,18 +15,111 @@ pub struct Paths {
     pub home: PathBuf,
 }
 
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, ValueEnum,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Runtime {
+    #[default]
+    Umu,
+    Wine,
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
-    pub default_runner: Option<String>,
-    pub default_prefix: Option<PathBuf>,
+    #[serde(skip_serializing_if = "DefaultSettings::is_empty")]
+    pub default: DefaultSettings,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub runtimes: BTreeMap<Runtime, RuntimeSettings>,
+    #[serde(rename = "default_runner", skip_serializing)]
+    legacy_default_runner: Option<String>,
+    #[serde(rename = "default_prefix", skip_serializing)]
+    legacy_default_prefix: Option<PathBuf>,
+    #[serde(rename = "external_runners", skip_serializing)]
+    legacy_external_runners: BTreeMap<String, PathBuf>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DefaultSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<Runtime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<PathBuf>,
+}
+
+impl DefaultSettings {
+    fn is_empty(&self) -> bool {
+        self.runtime.is_none() && self.prefix.is_none()
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuntimeSettings {
+    #[serde(skip_serializing_if = "RuntimeDefaults::is_empty")]
+    pub default: RuntimeDefaults,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub external_runners: BTreeMap<String, PathBuf>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuntimeDefaults {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl RuntimeDefaults {
+    fn is_empty(&self) -> bool {
+        self.runner.is_none()
+    }
+}
+
+impl Settings {
+    pub fn default_runtime(&self) -> Runtime {
+        self.default.runtime.unwrap_or_default()
+    }
+
+    pub fn default_prefix(&self) -> Option<&Path> {
+        self.default
+            .prefix
+            .as_deref()
+            .or(self.legacy_default_prefix.as_deref())
+    }
+
+    pub fn runtime_settings(&self, runtime: Runtime) -> Option<&RuntimeSettings> {
+        self.runtimes.get(&runtime)
+    }
+
+    pub fn runtime_settings_mut(&mut self, runtime: Runtime) -> &mut RuntimeSettings {
+        self.runtimes.entry(runtime).or_default()
+    }
+
+    fn migrate_legacy(&mut self) {
+        let legacy_runner = self.legacy_default_runner.take();
+        let legacy_prefix = self.legacy_default_prefix.take();
+        let legacy_runners = std::mem::take(&mut self.legacy_external_runners);
+        if self.default.prefix.is_none() {
+            self.default.prefix = legacy_prefix;
+        }
+        let umu = self.runtimes.entry(Runtime::Umu).or_default();
+        if umu.default.runner.is_none() {
+            umu.default.runner = legacy_runner;
+        }
+        for (name, path) in legacy_runners {
+            umu.external_runners.entry(name).or_insert(path);
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GameFile {
     pub game: Game,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<Runtime>,
     pub runner: Option<Runner>,
     pub prefix: Option<Prefix>,
     #[serde(default)]
@@ -59,9 +153,15 @@ pub struct Installation {
 }
 
 impl GameFile {
-    pub fn new(game: Game, runner: Option<Runner>, prefix: Option<Prefix>) -> Self {
+    pub fn new(
+        game: Game,
+        runner: Option<Runner>,
+        prefix: Option<Prefix>,
+        runtime: Runtime,
+    ) -> Self {
         Self {
             game,
+            runtime: Some(runtime),
             runner,
             prefix,
             umu: Default::default(),
@@ -165,7 +265,11 @@ impl Paths {
 
     pub fn settings(&self) -> Result<Settings> {
         match fs::read_to_string(self.config.join("config.toml")) {
-            Ok(raw) => toml::from_str(&raw).context("Invalid config.toml"),
+            Ok(raw) => {
+                let mut settings: Settings = toml::from_str(&raw).context("Invalid config.toml")?;
+                settings.migrate_legacy();
+                Ok(settings)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
             Err(error) => Err(error.into()),
         }
