@@ -131,6 +131,7 @@ pub fn available(paths: &Paths, query: Option<&str>, limit: usize) -> Result<Vec
     let installed = wine_runner::scan_managed(paths)?;
     let releases = metadata()?;
     let mut rows = Vec::new();
+    let mut tkg_available = false;
     for release in releases
         .iter()
         .filter(|release| !release.draft && !release.prerelease)
@@ -139,14 +140,18 @@ pub fn available(paths: &Paths, query: Option<&str>, limit: usize) -> Result<Vec
             let Some(candidate) = Candidate::parse(release, asset) else {
                 continue;
             };
-            if candidate.id.to_ascii_lowercase().contains(&query) && has_digest(release, asset) {
+            let verified = has_digest(release, asset);
+            tkg_available |= candidate.build == Build::StagingTkg && verified;
+            if candidate.id.to_ascii_lowercase().contains(&query) && verified && rows.len() < limit
+            {
                 rows.push(candidate.row(installed.contains_key(&candidate.id)));
             }
         }
-        if rows.len() >= limit {
-            rows.truncate(limit);
-            break;
-        }
+    }
+    if !tkg_available {
+        eprintln!(
+            "warning: managed Wine-TkG downloads are unavailable because no public Kron4ek TkG archive with a verifiable SHA-256 digest was found"
+        );
     }
     Ok(rows)
 }

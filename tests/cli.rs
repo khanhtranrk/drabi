@@ -650,6 +650,10 @@ fn manages_verified_kron4ek_wine_releases_and_guards_removal() {
     );
     assert!(versions.iter().any(|name| name.contains("staging-tkg")));
     assert!(!versions.iter().any(|name| name.ends_with("-x86")));
+    assert!(
+        !String::from_utf8_lossy(&available.stderr)
+            .contains("managed Wine-TkG downloads are unavailable")
+    );
 
     let search = sandbox.drabi_with_path(
         &["wine", "search", "staging-tkg", "--format", "json"],
@@ -768,6 +772,51 @@ fn verifies_kron4ek_wine_checksum_file_when_asset_digest_is_unavailable() {
             .path(&format!("data/drabi/runners/wine/{version}/bin/wine"))
             .is_file()
     );
+}
+
+#[test]
+fn reports_when_public_kron4ek_tkg_builds_are_unavailable() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    write_kron4ek_fixture(&sandbox, true, None);
+    write_kron4ek_curl(&tools);
+    let mut releases: serde_json::Value =
+        serde_json::from_slice(&fs::read(sandbox.path("releases")).unwrap()).unwrap();
+    releases[0]["assets"] = serde_json::Value::Array(
+        releases[0]["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|asset| {
+                !asset["name"]
+                    .as_str()
+                    .is_some_and(|name| name.contains("staging-tkg"))
+            })
+            .cloned()
+            .collect(),
+    );
+    fs::write(sandbox.path("releases"), releases.to_string()).unwrap();
+
+    let output = sandbox.drabi_with_path(
+        &["wine", "search", "staging-tkg", "--format", "json"],
+        &tools,
+    );
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"[]\n");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("managed Wine-TkG downloads are unavailable")
+    );
+}
+
+#[test]
+fn doctor_reports_python3_for_the_umu_runtime() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    executable(&tools.join("python3"), "#!/bin/sh\nexit 0\n");
+
+    let output = sandbox.drabi_with_path(&["doctor"], &tools);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("python3: found"));
 }
 
 #[test]
@@ -2223,6 +2272,50 @@ fn game_help_and_completions_expose_the_new_namespace() {
         assert!(completion.contains(command));
     }
     assert!(!sandbox.drabi(&["desktop", "--help"]).status.success());
+}
+
+#[test]
+fn wine_help_and_completions_include_release_management() {
+    let sandbox = Sandbox::new();
+    let help = sandbox.ok(&["wine", "--help"]);
+    let help = String::from_utf8(help.stdout).unwrap();
+    let completion = sandbox.ok(&["completions", "zsh"]);
+    let completion = String::from_utf8(completion.stdout).unwrap();
+    for command in ["list", "search", "install", "update", "remove"] {
+        assert!(help.contains(command));
+        assert!(completion.contains(command));
+    }
+}
+
+#[test]
+fn doctor_checks_the_selected_wine_runtime_without_requiring_umu() {
+    let sandbox = Sandbox::new();
+    let wine = sandbox.path("runners/wine-staging");
+    let tools = sandbox.path("tools");
+    executable(&wine, "#!/bin/sh\nexit 0\n");
+    executable(&tools.join("curl"), "#!/bin/sh\nexit 0\n");
+    executable(&tools.join("wineboot"), "#!/bin/sh\nexit 0\n");
+    fs::create_dir_all(sandbox.path("config/drabi")).unwrap();
+    fs::write(
+        sandbox.path("config/drabi/config.toml"),
+        format!(
+            "[default]\nruntime = \"wine\"\n\n[runtimes.wine]\ndefault.runner = \"host-wine\"\nexternal_runners.host-wine = {:?}\n",
+            wine
+        ),
+    )
+    .unwrap();
+
+    let output = sandbox.drabi_with_path(&["doctor"], &tools);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Runtime: wine"));
+    assert!(stdout.contains("Wine:"));
+    assert!(stdout.contains("UMU: not required"));
+    assert!(!stdout.contains("python3:"));
 }
 
 #[test]

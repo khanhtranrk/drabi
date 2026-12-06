@@ -552,7 +552,7 @@ pub fn remove(paths: &Paths, name: &str) -> Result<()> {
     {
         ensure!(
             !paths
-                .absolute(&location)?
+                .absolute(location)?
                 .canonicalize()
                 .is_ok_and(|value| value.starts_with(&canonical)),
             "{name} is referenced by external registration {alias}"
