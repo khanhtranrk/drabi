@@ -35,6 +35,11 @@
 
 **Files:**
 - Modify: `src/config.rs`
+- Modify: `src/launch.rs`
+- Modify: `src/runner.rs`
+- Modify: `src/releases.rs`
+- Modify: `src/main.rs`
+- Modify: `src/installation.rs`
 - Modify: `tests/cli.rs`
 - Modify: `examples/config.toml`
 
@@ -43,11 +48,12 @@
 - Add global `DefaultSettings { runtime: Option<Runtime>, prefix: Option<PathBuf> }` and runtime-keyed settings containing `default_runner` and runtime-scoped external runners.
 - Add optional runtime to `GameFile`; new game construction records the resolved runtime.
 - Preserve loading of old `default_runner`, `default_prefix`, `[external_runners]`, and game files without a runtime; interpret the legacy runner as UMU.
+- Update existing Proton, prefix, diagnostics, and removal call sites to read runtime-scoped settings without changing their UMU behavior.
 
-- [ ] **Step 1: Write failing CLI/config tests** for the canonical config example, legacy flat config, legacy game file with Proton runner, and missing-runtime fallback to UMU.
-- [ ] **Step 2: Run the focused tests** with `cargo test --locked --test cli <test-name>` and confirm failures are about unsupported config/runtime behavior.
-- [ ] **Step 3: Implement typed config models and compatibility parsing** in `src/config.rs`; serialize only the canonical runtime-scoped format.
-- [ ] **Step 4: Run the focused tests** and confirm canonical and legacy cases pass.
+- [x] **Step 1: Write failing CLI/config tests** for the canonical config example, runtime-scoped UMU external runner listing, legacy flat config, legacy game file with Proton runner, and missing-runtime fallback to UMU.
+- [x] **Step 2: Run the focused tests** with `cargo test --locked --test cli <test-name>` and confirm failures are about unsupported config/runtime behavior.
+- [x] **Step 3: Implement typed config models and compatibility parsing** in `src/config.rs`; update existing UMU settings consumers to use runtime-scoped accessors and serialize only the canonical format.
+- [x] **Step 4: Run the focused tests** and confirm canonical and legacy cases pass.
 - [ ] **Step 5: Commit** as `feat: add runtime-scoped configuration`.
 
 ### Task 2: Runtime-aware runner resolution and Wine external runners
