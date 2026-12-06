@@ -28,6 +28,18 @@ impl Sandbox {
             .unwrap()
     }
 
+    fn drabi_with_path(&self, args: &[&str], path: &Path) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_drabi"))
+            .env("HOME", self.0.path())
+            .env("XDG_CONFIG_HOME", self.path("config"))
+            .env("XDG_DATA_HOME", self.path("data"))
+            .env("UMU_NO_PROTON", "1")
+            .env("PATH", path)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
     fn ok(&self, args: &[&str]) -> Output {
         let output = self.drabi(args);
         assert!(
@@ -981,6 +993,58 @@ wine-staging = "~/wine"
     .unwrap();
     let legacy_game = sandbox.ok(&["game", "show", "legacy-game"]);
     assert!(String::from_utf8_lossy(&legacy_game.stdout).contains("name = \"legacy-proton\""));
+}
+
+#[test]
+fn scans_and_registers_wine_builds_separately_from_proton() {
+    let sandbox = Sandbox::new();
+    let system_bin = sandbox.path("system-bin");
+    let winehq = system_bin.join("wine-staging");
+    executable(&winehq, "#!/bin/sh\nexit 0\n");
+    let scan = sandbox.drabi_with_path(&["wine", "scan"], &system_bin);
+    assert!(
+        scan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scan.stderr)
+    );
+    assert!(String::from_utf8_lossy(&scan.stdout).contains("wine-staging"));
+
+    let managed = sandbox.path("data/drabi/runners/wine/kron4ek-staging");
+    let managed_wine = managed.join("bin/wine");
+    executable(&managed_wine, "#!/bin/sh\nexit 0\n");
+    let scan = sandbox.ok(&["wine", "scan"]);
+    assert!(String::from_utf8_lossy(&scan.stdout).contains("kron4ek-staging"));
+
+    let invalid_root = sandbox.path("not-a-wine-build");
+    fs::create_dir_all(&invalid_root).unwrap();
+    let rejected = sandbox.drabi(&[
+        "wine",
+        "register",
+        "invalid-root",
+        invalid_root.to_str().unwrap(),
+    ]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Missing executable bin/wine"));
+    assert!(!sandbox.path("config/drabi/config.toml").exists());
+
+    sandbox.ok(&["wine", "register", "winehq", managed.to_str().unwrap()]);
+    sandbox.ok(&[
+        "wine",
+        "register",
+        "winehq-binary",
+        winehq.to_str().unwrap(),
+    ]);
+    let config = fs::read_to_string(sandbox.path("config/drabi/config.toml")).unwrap();
+    assert!(config.contains("[runtimes.wine"));
+    assert!(config.contains("winehq"));
+    assert!(config.contains("winehq-binary"));
+    let proton = sandbox.ok(&["proton", "list"]);
+    assert!(!String::from_utf8_lossy(&proton.stdout).contains("winehq"));
+
+    sandbox.ok(&["wine", "unregister", "winehq"]);
+    sandbox.ok(&["wine", "unregister", "winehq-binary"]);
+    let config = fs::read_to_string(sandbox.path("config/drabi/config.toml")).unwrap();
+    assert!(!config.contains("winehq"));
 }
 
 #[test]

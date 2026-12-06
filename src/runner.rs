@@ -1,4 +1,7 @@
-use crate::config::{Paths, Runtime, Settings, atomic_write, validate_id};
+use crate::{
+    config::{Paths, Runtime, Settings, atomic_write, validate_id},
+    wine_runner::{self, WineRunner},
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
@@ -96,6 +99,43 @@ pub fn update_registration(paths: &Paths, name: &str, path: Option<&Path>) -> Re
         );
         if umu.default.runner.as_deref() == Some(name) {
             umu.default.runner = None;
+        }
+    }
+    atomic_write(
+        &paths.config.join("config.toml"),
+        &toml::to_string_pretty(&settings)?,
+        true,
+    )
+}
+
+pub fn update_wine_registration(paths: &Paths, name: &str, path: Option<&Path>) -> Result<()> {
+    validate_id(name)?;
+    let _lock = paths.lock_config()?;
+    let mut settings: Settings = paths.settings()?;
+    let wine = settings.runtime_settings_mut(Runtime::Wine);
+    if let Some(path) = path {
+        ensure!(
+            !wine_runner::scan_managed(paths)?.contains_key(name),
+            "A discovered Wine runner already uses {name:?}"
+        );
+        ensure!(
+            !wine_runner::scan_system().contains_key(name),
+            "A system Wine runner already uses {name:?}"
+        );
+        ensure!(
+            !wine.external_runners.contains_key(name),
+            "Wine runner {name:?} is already registered"
+        );
+        let path = paths.absolute(path)?;
+        wine.external_runners
+            .insert(name.to_owned(), WineRunner::registration_path(&path)?);
+    } else {
+        ensure!(
+            wine.external_runners.remove(name).is_some(),
+            "Unknown external Wine runner {name:?}"
+        );
+        if wine.default.runner.as_deref() == Some(name) {
+            wine.default.runner = None;
         }
     }
     atomic_write(

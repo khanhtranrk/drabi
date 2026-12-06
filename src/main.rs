@@ -11,11 +11,13 @@ mod prefixes;
 mod releases;
 mod runner;
 mod runtime;
+mod wine_runner;
 
 use anyhow::{Context, Result, ensure};
 use clap::{CommandFactory, Parser, Subcommand};
 use config::{Game, GameFile, Paths, Prefix, Runner, Runtime, atomic_write, parse_game};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, IsTerminal, Write},
     path::PathBuf,
@@ -49,6 +51,11 @@ enum Action {
     Proton {
         #[command(subcommand)]
         command: ProtonAction,
+    },
+    /// Discover and register Wine runners.
+    Wine {
+        #[command(subcommand)]
+        command: WineAction,
     },
     /// Inspect or initialize Wine prefixes.
     Prefix {
@@ -200,6 +207,19 @@ enum ProtonAction {
 }
 
 #[derive(Subcommand)]
+enum WineAction {
+    /// Discover system, managed and registered Wine runners.
+    Scan {
+        #[arg(long, value_enum, default_value_t = output::Format::Text)]
+        format: output::Format,
+    },
+    /// Register an existing Wine executable or build root.
+    Register { name: String, path: PathBuf },
+    /// Remove an external Wine runner registration.
+    Unregister { name: String },
+}
+
+#[derive(Subcommand)]
 enum PrefixAction {
     /// List the default, registered and previously created prefixes.
     List {
@@ -314,6 +334,17 @@ fn execute(action: Action) -> Result<i32> {
             } => list_runners(&paths, true, format)?,
             ProtonAction::Scan { format } => list_runners(&paths, false, format)?,
         },
+        Action::Wine { command } => match command {
+            WineAction::Scan { format } => list_wine_runners(&paths, format)?,
+            WineAction::Register { name, path } => {
+                runner::update_wine_registration(&paths, &name, Some(&path))?;
+                println!("Registered Wine runner {name}");
+            }
+            WineAction::Unregister { name } => {
+                runner::update_wine_registration(&paths, &name, None)?;
+                println!("Unregistered Wine runner {name}");
+            }
+        },
         Action::Prefix { command } => match command {
             PrefixAction::List { format } => prefixes::list(&paths, format)?,
             PrefixAction::Winecfg { path, runner } => {
@@ -417,6 +448,45 @@ fn list_runners(paths: &Paths, external_requested: bool, format: output::Format)
             ]
         },
         "No Proton runners found.",
+    )
+}
+
+fn list_wine_runners(paths: &Paths, format: output::Format) -> Result<()> {
+    let mut runners = BTreeMap::new();
+    runners.extend(
+        wine_runner::scan_system()
+            .into_iter()
+            .map(|(name, path)| (name, ("system", path))),
+    );
+    runners.extend(
+        wine_runner::scan_managed(paths)?
+            .into_iter()
+            .map(|(name, path)| (name, ("managed", path))),
+    );
+    if let Some(settings) = paths.settings()?.runtime_settings(Runtime::Wine) {
+        runners.extend(
+            settings
+                .external_runners
+                .iter()
+                .map(|(name, path)| (name.clone(), ("external", path.clone()))),
+        );
+    }
+    let rows = runners
+        .into_iter()
+        .map(|(name, (source, path))| RunnerRow { name, source, path })
+        .collect::<Vec<_>>();
+    output::list(
+        format,
+        ["Runner", "Source", "Path"],
+        &rows,
+        |row| {
+            [
+                row.name.clone(),
+                row.source.into(),
+                row.path.display().to_string(),
+            ]
+        },
+        "No Wine runners found.",
     )
 }
 
