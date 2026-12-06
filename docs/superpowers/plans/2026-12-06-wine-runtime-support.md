@@ -65,15 +65,14 @@
 - Modify: `tests/cli.rs`
 
 **Interfaces:**
-- Add `ResolvedRunner::{Proton(PathBuf), Wine(WineRunner)}`; `WineRunner` carries a validated Wine executable and resolves sibling helper binaries for managed archives or host PATH helpers for external system installs.
-- Resolve a runner using `(paths, runtime, requested_name)`; retain Proton-specific release scan and lease behavior.
+- Add Wine runner validation for a Wine executable or build root, managed-root discovery, and PATH discovery for system Wine installations.
 - Add `drabi wine scan`, `drabi wine register <name> <path>`, and `drabi wine unregister <name>`; registration accepts an executable or a Wine build root and stores an absolute validated path in the Wine runtime settings.
 
-- [ ] **Step 1: Write failing integration tests** for scanning/registering WineHQ-like executable fixtures, resolving a managed-root fixture, and rejecting a Proton runner selected under Wine (and vice versa).
-- [ ] **Step 2: Run those tests** and confirm the new commands and validation are absent.
-- [ ] **Step 3: Implement Wine validation, resolution, scan, and registration**; keep Wine entries separate from legacy UMU external registrations.
-- [ ] **Step 4: Run focused tests** and confirm mismatches fail before launch and registration round-trips through config.
-- [ ] **Step 5: Commit** as `feat: resolve Wine runners by runtime`.
+- [x] **Step 1: Write failing integration tests** for scanning WineHQ-like executable fixtures, discovering managed Wine build roots, and registering/unregistering both executable and build-root paths without mixing Proton registrations.
+- [x] **Step 2: Run those tests** and confirm the new commands and validation are absent.
+- [x] **Step 3: Implement Wine validation, system/managed discovery, and registration**; keep Wine entries separate from legacy UMU external registrations.
+- [x] **Step 4: Run focused tests** and confirm discovery output and registration round-trips through config.
+- [ ] **Step 5: Commit** as `feat: discover and register Wine runners`.
 
 ### Task 3: Wine command dispatch and prefix tools
 
@@ -89,7 +88,7 @@
 - Add Wine prefix initialization with the selected runner's `wineboot --init`.
 - Route `winecfg`, `regedit`, `control`, and Winetricks through the selected runtime and `WINEPREFIX`.
 
-- [ ] **Step 1: Write failing fixture tests** asserting Wine dry-run argv, Wine launch exit status, Wine prefix creation via `wineboot --init`, and that neither operation invokes the UMU fixture.
+- [ ] **Step 1: Write failing fixture tests** asserting runtime mismatch rejection, Wine dry-run argv, Wine launch exit status, Wine prefix creation via `wineboot --init`, and that neither operation invokes the UMU fixture.
 - [ ] **Step 2: Run focused tests** and confirm they fail against current UMU-only launch.
 - [ ] **Step 3: Implement runtime-specific command builders and prefix tool dispatch** while preserving UMU's current environment cleanup and Proton compatibility runtime handling.
 - [ ] **Step 4: Run focused tests**; also assert `--runtime umu --runner <wine>` fails before any fixture executes.
