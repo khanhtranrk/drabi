@@ -622,6 +622,405 @@ esac
 }
 
 #[test]
+fn manages_verified_kron4ek_wine_releases_and_guards_removal() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let version = format!("wine-11.23-{}", kron4ek_arch());
+    write_kron4ek_fixture(&sandbox, true, None);
+    write_kron4ek_curl(&tools);
+
+    let available =
+        sandbox.drabi_with_path(&["wine", "list", "--available", "--format", "json"], &tools);
+    assert!(
+        available.status.success(),
+        "{}",
+        String::from_utf8_lossy(&available.stderr)
+    );
+    let rows: serde_json::Value = serde_json::from_slice(&available.stdout).unwrap();
+    let versions = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["version"].as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        versions.contains(&version.as_str()),
+        "available versions: {versions:?}\n{}",
+        String::from_utf8_lossy(&available.stdout)
+    );
+    assert!(versions.iter().any(|name| name.contains("staging-tkg")));
+    assert!(!versions.iter().any(|name| name.ends_with("-x86")));
+
+    let search = sandbox.drabi_with_path(
+        &["wine", "search", "staging-tkg", "--format", "json"],
+        &tools,
+    );
+    assert!(search.status.success());
+    let rows: serde_json::Value = serde_json::from_slice(&search.stdout).unwrap();
+    assert_eq!(
+        rows[0]["version"],
+        format!("wine-11.23-staging-tkg-{}", kron4ek_arch())
+    );
+
+    let install = sandbox.drabi_with_path(&["wine", "install", &version], &tools);
+    assert!(
+        install.status.success(),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    let runner = sandbox.path(&format!("data/drabi/runners/wine/{version}"));
+    assert!(runner.join("bin/wine").is_file());
+    assert!(runner.join(".drabi-managed").is_file());
+    assert!(
+        String::from_utf8_lossy(&sandbox.drabi_with_path(&["wine", "list"], &tools).stdout)
+            .contains("managed")
+    );
+
+    let config = sandbox.path("config/drabi/config.toml");
+    fs::write(
+        &config,
+        format!("[runtimes.wine]\ndefault.runner = {version:?}\n"),
+    )
+    .unwrap();
+    let protected = sandbox.drabi_with_path(&["wine", "remove", &version], &tools);
+    assert!(!protected.status.success());
+    assert!(String::from_utf8_lossy(&protected.stderr).contains("default runner"));
+    assert!(runner.join("bin/wine").is_file());
+
+    fs::write(&config, "[runtimes.wine]\n").unwrap();
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    sandbox.ok(&[
+        "game",
+        "add",
+        "--id",
+        "wine-game",
+        "--name",
+        "Wine Game",
+        "--exe",
+        exe.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        &version,
+    ]);
+    let protected = sandbox.drabi_with_path(&["wine", "remove", &version], &tools);
+    assert!(!protected.status.success());
+    assert!(String::from_utf8_lossy(&protected.stderr).contains("game wine-game"));
+    assert!(runner.join("bin/wine").is_file());
+
+    sandbox.ok(&["game", "remove", "wine-game"]);
+    let prefix = sandbox.path("prefix/user.reg");
+    fs::create_dir_all(prefix.parent().unwrap()).unwrap();
+    fs::write(&prefix, "prefix data").unwrap();
+    let removed = sandbox.drabi_with_path(&["wine", "remove", &version], &tools);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(!runner.exists());
+    assert_eq!(fs::read_to_string(prefix).unwrap(), "prefix data");
+}
+
+#[test]
+fn rejects_kron4ek_wine_checksum_mismatch_without_publishing() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let version = format!("wine-11.23-{}", kron4ek_arch());
+    write_kron4ek_fixture(
+        &sandbox,
+        true,
+        Some("sha256:0000000000000000000000000000000000000000000000000000000000000000"),
+    );
+    write_kron4ek_curl(&tools);
+
+    let output = sandbox.drabi_with_path(&["wine", "install", &version], &tools);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("SHA-256 mismatch"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !sandbox
+            .path(&format!("data/drabi/runners/wine/{version}"))
+            .exists()
+    );
+}
+
+#[test]
+fn verifies_kron4ek_wine_checksum_file_when_asset_digest_is_unavailable() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let version = format!("wine-11.23-{}", kron4ek_arch());
+    write_kron4ek_fixture(&sandbox, true, Some("missing"));
+    write_kron4ek_curl(&tools);
+
+    let output = sandbox.drabi_with_path(&["wine", "install", &version], &tools);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        sandbox
+            .path(&format!("data/drabi/runners/wine/{version}/bin/wine"))
+            .is_file()
+    );
+}
+
+#[test]
+fn rejects_kron4ek_wine_archive_without_runner_helpers() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let version = format!("wine-11.23-{}", kron4ek_arch());
+    write_kron4ek_fixture(&sandbox, false, None);
+    write_kron4ek_curl(&tools);
+
+    let output = sandbox.drabi_with_path(&["wine", "install", &version], &tools);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("bin/wine"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !sandbox
+            .path(&format!("data/drabi/runners/wine/{version}"))
+            .exists()
+    );
+}
+
+#[test]
+fn prevents_removing_a_managed_wine_runner_during_launch() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let version = format!("wine-11.23-{}", kron4ek_arch());
+    write_kron4ek_fixture(&sandbox, true, None);
+    write_kron4ek_curl(&tools);
+    let installed = sandbox.drabi_with_path(&["wine", "install", &version], &tools);
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+
+    let runner = sandbox.path(&format!("data/drabi/runners/wine/{version}/bin/wine"));
+    executable(
+        &runner,
+        "#!/bin/sh\n/bin/touch \"$HOME/runner-started\"\nwhile [ ! -e \"$HOME/release-runner\" ]; do /bin/sleep 0.02; done\n",
+    );
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    let prefix = sandbox.path("prefix");
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+    let mut launch = Command::new(env!("CARGO_BIN_EXE_drabi"))
+        .env("HOME", sandbox.0.path())
+        .env("XDG_CONFIG_HOME", sandbox.path("config"))
+        .env("XDG_DATA_HOME", sandbox.path("data"))
+        .args([
+            "run",
+            exe.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            &version,
+            "--prefix",
+            prefix.to_str().unwrap(),
+        ])
+        .spawn()
+        .unwrap();
+    let ready = sandbox.path("runner-started");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !ready.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(ready.exists(), "Wine runner did not start");
+
+    let removed = sandbox.drabi_with_path(&["wine", "remove", &version], &tools);
+    assert!(
+        !removed.status.success(),
+        "runner was removed while a launch was active"
+    );
+    assert!(String::from_utf8_lossy(&removed.stderr).contains("currently in use"));
+    assert!(runner.is_file());
+
+    fs::write(sandbox.path("release-runner"), "").unwrap();
+    assert!(launch.wait().unwrap().success());
+}
+
+#[test]
+fn updates_a_managed_wine_variant_without_its_old_release_metadata() {
+    use sha2::{Digest, Sha256};
+
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let arch = kron4ek_arch();
+    write_kron4ek_fixture(&sandbox, true, None);
+    write_kron4ek_curl(&tools);
+    let new_asset = format!("wine-11.24-staging-tkg-{arch}.tar.xz");
+    let digest = format!(
+        "sha256:{:x}",
+        Sha256::digest(fs::read(sandbox.path("asset")).unwrap())
+    );
+    let release = serde_json::json!([{
+        "tag_name": "11.24",
+        "draft": false,
+        "prerelease": false,
+        "assets": [{
+            "name": new_asset,
+            "browser_download_url": format!("https://github.com/Kron4ek/Wine-Builds/releases/download/11.24/{new_asset}"),
+            "digest": digest
+        }]
+    }]);
+    fs::write(sandbox.path("releases"), release.to_string()).unwrap();
+
+    let old_name = format!("wine-11.0-staging-tkg-{arch}");
+    let old_root = sandbox.path(&format!("data/drabi/runners/wine/{old_name}"));
+    executable(&old_root.join("bin/wine"), "#!/bin/sh\nexit 0\n");
+    executable(&old_root.join("bin/wineboot"), "#!/bin/sh\nexit 0\n");
+    fs::write(old_root.join(".drabi-managed"), &old_name).unwrap();
+
+    let output = sandbox.drabi_with_path(&["wine", "update", &old_name], &tools);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        sandbox
+            .path(&format!(
+                "data/drabi/runners/wine/wine-11.24-staging-tkg-{arch}/bin/wine"
+            ))
+            .is_file()
+    );
+    assert!(old_root.join("bin/wine").is_file());
+}
+
+fn kron4ek_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "x86" => "x86",
+        _ => panic!("test expects a Kron4ek-supported host architecture"),
+    }
+}
+
+fn write_kron4ek_fixture(
+    sandbox: &Sandbox,
+    include_runner_helpers: bool,
+    digest_override: Option<&str>,
+) {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    let tag = "11.23";
+    let arch = kron4ek_arch();
+    let asset = format!("wine-{tag}-{arch}.tar.xz");
+    let mut tar = tar::Builder::new(Vec::new());
+    if include_runner_helpers {
+        for (path, contents) in [
+            (
+                format!("wine-{tag}-{arch}/bin/wine"),
+                b"#!/bin/sh\nexit 0\n".as_slice(),
+            ),
+            (
+                format!("wine-{tag}-{arch}/bin/wineboot"),
+                b"#!/bin/sh\nexit 0\n".as_slice(),
+            ),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            tar.append_data(&mut header, path, contents).unwrap();
+        }
+    } else {
+        let contents = b"not a Wine runner";
+        let mut header = tar::Header::new_gnu();
+        header.set_size(contents.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append_data(&mut header, "wrong-layout/readme", &contents[..])
+            .unwrap();
+    }
+    let tar = tar.into_inner().unwrap();
+    let mut encoder = xz2::write::XzEncoder::new(Vec::new(), 1);
+    encoder.write_all(&tar).unwrap();
+    let archive = encoder.finish().unwrap();
+    let actual_digest = format!("{:x}", Sha256::digest(&archive));
+    let digest = match digest_override {
+        Some("missing") => serde_json::Value::Null,
+        Some(digest) => serde_json::json!(digest),
+        None => serde_json::json!(format!("sha256:{actual_digest}")),
+    };
+    fs::write(sandbox.path("asset"), &archive).unwrap();
+    fs::write(
+        sandbox.path("checksums"),
+        format!("{actual_digest}  {asset}\n"),
+    )
+    .unwrap();
+    let assets = serde_json::json!([
+        {
+            "name": asset,
+            "browser_download_url": format!("https://github.com/Kron4ek/Wine-Builds/releases/download/{tag}/{asset}"),
+            "digest": digest,
+        },
+        {
+            "name": format!("wine-{tag}-staging-tkg-{arch}.tar.xz"),
+            "browser_download_url": format!("https://github.com/Kron4ek/Wine-Builds/releases/download/{tag}/wine-{tag}-staging-tkg-{arch}.tar.xz"),
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+        {
+            "name": format!("wine-{tag}-x86.tar.xz"),
+            "browser_download_url": format!("https://github.com/Kron4ek/Wine-Builds/releases/download/{tag}/wine-{tag}-x86.tar.xz"),
+            "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        },
+        {
+            "name": "sha256sums.txt",
+            "browser_download_url": format!("https://github.com/Kron4ek/Wine-Builds/releases/download/{tag}/sha256sums.txt"),
+            "digest": null,
+        }
+    ]);
+    let release = serde_json::json!({
+        "tag_name": tag,
+        "name": format!("Wine {tag}"),
+        "draft": false,
+        "prerelease": false,
+        "assets": assets,
+    });
+    fs::write(
+        sandbox.path("releases"),
+        serde_json::to_vec(&vec![release]).unwrap(),
+    )
+    .unwrap();
+}
+
+fn write_kron4ek_curl(tools: &Path) {
+    executable(
+        &tools.join("curl"),
+        r#"#!/bin/sh
+set -eu
+out=''
+url=''
+previous=''
+for arg do
+    if [ "$previous" = --output ]; then out=$arg; fi
+    url=$arg
+    previous=$arg
+done
+case $url in
+    */releases\?per_page=100) /bin/cat "$HOME/releases";;
+    */releases/download/*/sha256sums.txt) /bin/cat "$HOME/checksums";;
+    */releases/download/*) /bin/cp "$HOME/asset" "$out";;
+    *) exit 1;;
+esac
+"#,
+    );
+}
+
+#[test]
 fn wraps_a_detached_launch_and_keeps_its_log() {
     let sandbox = Sandbox::new();
     let proton = sandbox.path("runner");
