@@ -622,6 +622,57 @@ esac
 }
 
 #[test]
+fn wine_available_filters_kron4ek_archives_for_the_host_architecture() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let releases = serde_json::json!([{
+        "tag_name": "11.23",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+            {
+                "name": "wine-11.23-amd64.tar.xz",
+                "browser_download_url": "https://github.com/Kron4ek/Wine-Builds/releases/download/11.23/wine-11.23-amd64.tar.xz",
+                "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+                "name": "wine-11.23-x86.tar.xz",
+                "browser_download_url": "https://github.com/Kron4ek/Wine-Builds/releases/download/11.23/wine-11.23-x86.tar.xz",
+                "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+        ]
+    }]);
+    fs::write(
+        sandbox.path("releases"),
+        serde_json::to_vec(&releases).unwrap(),
+    )
+    .unwrap();
+    write_kron4ek_curl(&tools);
+
+    let output =
+        sandbox.drabi_with_path(&["wine", "list", "--available", "--format", "json"], &tools);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let rows: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let expected_architecture = match std::env::consts::ARCH {
+        "x86_64" => Some("amd64"),
+        "x86" => Some("x86"),
+        _ => None,
+    };
+    match expected_architecture {
+        Some(architecture) => {
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+            assert_eq!(rows[0]["architecture"], architecture);
+        }
+        None => assert_eq!(rows, serde_json::json!([])),
+    }
+}
+
+#[test]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn manages_verified_kron4ek_wine_releases_and_guards_removal() {
     let sandbox = Sandbox::new();
     let tools = sandbox.path("tools");
@@ -728,6 +779,7 @@ fn manages_verified_kron4ek_wine_releases_and_guards_removal() {
 }
 
 #[test]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn rejects_kron4ek_wine_checksum_mismatch_without_publishing() {
     let sandbox = Sandbox::new();
     let tools = sandbox.path("tools");
@@ -754,6 +806,7 @@ fn rejects_kron4ek_wine_checksum_mismatch_without_publishing() {
 }
 
 #[test]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn verifies_kron4ek_wine_checksum_file_when_asset_digest_is_unavailable() {
     let sandbox = Sandbox::new();
     let tools = sandbox.path("tools");
@@ -775,6 +828,7 @@ fn verifies_kron4ek_wine_checksum_file_when_asset_digest_is_unavailable() {
 }
 
 #[test]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn uses_host_winetricks_with_managed_wine_when_not_bundled() {
     let sandbox = Sandbox::new();
     let tools = sandbox.path("tools");
@@ -831,6 +885,7 @@ fn uses_host_winetricks_with_managed_wine_when_not_bundled() {
 }
 
 #[test]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn reports_when_public_kron4ek_tkg_builds_are_unavailable() {
     let sandbox = Sandbox::new();
     let tools = sandbox.path("tools");
@@ -876,6 +931,7 @@ fn doctor_reports_python3_for_the_umu_runtime() {
 }
 
 #[test]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn rejects_kron4ek_wine_archive_without_runner_helpers() {
     let sandbox = Sandbox::new();
     let tools = sandbox.path("tools");
@@ -898,6 +954,7 @@ fn rejects_kron4ek_wine_archive_without_runner_helpers() {
 }
 
 #[test]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn prevents_removing_a_managed_wine_runner_during_launch() {
     let sandbox = Sandbox::new();
     let tools = sandbox.path("tools");
@@ -957,6 +1014,7 @@ fn prevents_removing_a_managed_wine_runner_during_launch() {
 }
 
 #[test]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn updates_a_managed_wine_variant_without_its_old_release_metadata() {
     use sha2::{Digest, Sha256};
 
@@ -1004,6 +1062,7 @@ fn updates_a_managed_wine_variant_without_its_old_release_metadata() {
     assert!(old_root.join("bin/wine").is_file());
 }
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn kron4ek_arch() -> &'static str {
     match std::env::consts::ARCH {
         "x86_64" => "amd64",
@@ -1012,6 +1071,7 @@ fn kron4ek_arch() -> &'static str {
     }
 }
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn write_kron4ek_fixture(
     sandbox: &Sandbox,
     include_runner_helpers: bool,
