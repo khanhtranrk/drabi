@@ -1048,6 +1048,238 @@ fn scans_and_registers_wine_builds_separately_from_proton() {
 }
 
 #[test]
+fn launches_with_wine_and_uses_wine_prefix_tools_without_umu() {
+    let sandbox = Sandbox::new();
+    let wine_root = sandbox.path("wine-build");
+    let wine_log = sandbox.path("wine-invocations");
+    executable(
+        &wine_root.join("bin/wine"),
+        &format!(
+            "#!/bin/sh\nprintf 'wine:%s:%s\\n' \"$WINEPREFIX\" \"$*\" >> {:?}\nexit 19\n",
+            wine_log
+        ),
+    );
+    executable(
+        &wine_root.join("bin/wineboot"),
+        &format!(
+            "#!/bin/sh\nprintf 'wineboot:%s:%s\\n' \"$WINEPREFIX\" \"$*\" >> {:?}\nmkdir -p \"$WINEPREFIX/drive_c\"\ntouch \"$WINEPREFIX/system.reg\"\n",
+            wine_log
+        ),
+    );
+    executable(
+        &wine_root.join("bin/winetricks"),
+        &format!(
+            "#!/bin/sh\nprintf 'winetricks:%s:%s:%s\\n' \"$WINEPREFIX\" \"$WINE\" \"$*\" >> {:?}\n",
+            wine_log
+        ),
+    );
+    sandbox.ok(&[
+        "wine",
+        "register",
+        "wine-build",
+        wine_root.to_str().unwrap(),
+    ]);
+    let config = sandbox.path("config/drabi/config.toml");
+    let config_body = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("[default]\nruntime = \"wine\"\n\n{config_body}"),
+    )
+    .unwrap();
+
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    let prefix = sandbox.path("prefix");
+    let created = sandbox.ok(&[
+        "prefix",
+        "create",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "wine-build",
+    ]);
+    assert!(String::from_utf8_lossy(&created.stdout).contains("Created prefix"));
+    assert!(
+        fs::read_to_string(&wine_log)
+            .unwrap()
+            .contains(&format!("wineboot:{}:--init", prefix.display()))
+    );
+    fs::remove_file(&wine_log).unwrap();
+
+    let dry_run = sandbox.ok(&[
+        "run",
+        exe.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "wine-build",
+        "--prefix",
+        prefix.to_str().unwrap(),
+        "--dry-run",
+    ]);
+    let dry_run = String::from_utf8_lossy(&dry_run.stdout);
+    assert!(dry_run.contains(&format!(
+        "Command argv: [\"{}\"",
+        wine_root.join("bin/wine").display()
+    )));
+    assert!(dry_run.contains(&format!("WINEPREFIX={}", prefix.display())));
+    assert!(dry_run.contains("Runtime: wine"));
+    assert!(!sandbox.path("data/drabi/umu").exists());
+    assert!(!wine_log.exists());
+    let global_runtime = sandbox.ok(&[
+        "run",
+        exe.to_str().unwrap(),
+        "--prefix",
+        prefix.to_str().unwrap(),
+        "--dry-run",
+    ]);
+    assert!(String::from_utf8_lossy(&global_runtime.stdout).contains("Runtime: wine"));
+
+    for (command, expected) in [
+        ("winecfg", "winecfg"),
+        ("regedit", "regedit"),
+        ("control", "control"),
+    ] {
+        let output = sandbox.drabi(&[
+            "prefix",
+            command,
+            prefix.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            "wine-build",
+        ]);
+        assert_eq!(output.status.code(), Some(19));
+        assert!(
+            fs::read_to_string(&wine_log)
+                .unwrap()
+                .contains(&format!("wine:{}:{expected}", prefix.display()))
+        );
+    }
+
+    sandbox.ok(&[
+        "prefix",
+        "winetricks",
+        "--prefix",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "wine-build",
+        "corefonts",
+    ]);
+    assert!(fs::read_to_string(&wine_log).unwrap().contains(&format!(
+        "winetricks:{}:{}:corefonts",
+        prefix.display(),
+        wine_root.join("bin/wine").display()
+    )));
+    assert_eq!(
+        sandbox
+            .drabi(&[
+                "run",
+                exe.to_str().unwrap(),
+                "--runtime",
+                "wine",
+                "--runner",
+                "wine-build",
+                "--prefix",
+                prefix.to_str().unwrap(),
+            ])
+            .status
+            .code(),
+        Some(19)
+    );
+    assert!(!sandbox.path("data/drabi/umu").exists());
+}
+
+#[test]
+fn external_wine_uses_wineboot_from_host_path() {
+    let sandbox = Sandbox::new();
+    let system_bin = sandbox.path("system-bin");
+    let wine = system_bin.join("wine-staging");
+    let log = sandbox.path("wineboot-log");
+    executable(&wine, "#!/bin/sh\nexit 0\n");
+    executable(
+        &system_bin.join("wineboot"),
+        &format!(
+            "#!/bin/sh\nprintf '%s:%s\\n' \"$WINEPREFIX\" \"$*\" > {:?}\n/bin/mkdir -p \"$WINEPREFIX/drive_c\"\n/usr/bin/touch \"$WINEPREFIX/system.reg\"\n",
+            log
+        ),
+    );
+    sandbox.ok(&["wine", "register", "system-wine", wine.to_str().unwrap()]);
+
+    let prefix = sandbox.path("system-prefix");
+    let output = sandbox.drabi_with_path(
+        &[
+            "prefix",
+            "create",
+            prefix.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            "system-wine",
+        ],
+        &system_bin,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(log).unwrap(),
+        format!("{}:--init\n", prefix.display())
+    );
+    assert!(!sandbox.path("data/drabi/umu").exists());
+}
+
+#[test]
+fn rejects_proton_and_wine_runner_runtime_mismatches_before_launch() {
+    let sandbox = Sandbox::new();
+    let proton = sandbox.path("proton");
+    executable(&proton.join("proton"), "#!/bin/sh\nexit 0\n");
+    let wine_root = sandbox.path("wine-build");
+    executable(&wine_root.join("bin/wine"), "#!/bin/sh\nexit 0\n");
+    sandbox.ok(&[
+        "proton",
+        "register",
+        "proton-build",
+        proton.to_str().unwrap(),
+    ]);
+    sandbox.ok(&[
+        "wine",
+        "register",
+        "wine-build",
+        wine_root.to_str().unwrap(),
+    ]);
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    let prefix = sandbox.path("prefix");
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+
+    for (runtime, runner, expected) in [
+        ("wine", "proton-build", "belongs to Proton"),
+        ("umu", "wine-build", "belongs to Wine"),
+    ] {
+        let output = sandbox.drabi(&[
+            "run",
+            exe.to_str().unwrap(),
+            "--runtime",
+            runtime,
+            "--runner",
+            runner,
+            "--prefix",
+            prefix.to_str().unwrap(),
+        ]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
+    }
+    assert!(!sandbox.path("data/drabi/umu").exists());
+}
+
+#[test]
 fn resolves_global_defaults_then_uses_the_first_available_runner() {
     let sandbox = Sandbox::new();
     let exe = sandbox.path("Game.exe");
