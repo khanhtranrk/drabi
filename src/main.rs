@@ -11,6 +11,7 @@ mod prefixes;
 mod releases;
 mod runner;
 mod runtime;
+mod wine_releases;
 mod wine_runner;
 
 use anyhow::{Context, Result, ensure};
@@ -213,6 +214,29 @@ enum ProtonAction {
 
 #[derive(Subcommand)]
 enum WineAction {
+    /// List local Wine runners or browse managed Kron4ek builds.
+    List {
+        #[arg(long)]
+        available: bool,
+        #[arg(long, value_enum, default_value_t = output::Format::Text)]
+        format: output::Format,
+        #[arg(long, requires = "available", value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: Option<u32>,
+    },
+    /// Search available Kron4ek Wine builds.
+    Search {
+        query: Option<String>,
+        #[arg(long, value_enum, default_value_t = output::Format::Text)]
+        format: output::Format,
+        #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+    },
+    /// Install a listed Kron4ek Wine build or the latest Vanilla build.
+    Install { name: String },
+    /// Install the latest release of an installed build variant.
+    Update { name: String },
+    /// Remove a Drabi-managed Wine build.
+    Remove { name: String },
     /// Discover system, managed and registered Wine runners.
     Scan {
         #[arg(long, value_enum, default_value_t = output::Format::Text)]
@@ -350,6 +374,30 @@ fn execute(action: Action) -> Result<i32> {
             ProtonAction::Scan { format } => list_runners(&paths, false, format)?,
         },
         Action::Wine { command } => match command {
+            WineAction::List {
+                available: true,
+                format,
+                limit,
+            } => {
+                let rows = wine_releases::available(&paths, None, limit.unwrap_or(15) as usize)?;
+                wine_releases::print_releases(format, &rows)?;
+            }
+            WineAction::List {
+                available: false,
+                format,
+                ..
+            } => list_wine_runners(&paths, format)?,
+            WineAction::Search {
+                query,
+                format,
+                limit,
+            } => {
+                let rows = wine_releases::available(&paths, query.as_deref(), limit as usize)?;
+                wine_releases::print_releases(format, &rows)?;
+            }
+            WineAction::Install { name } => wine_releases::install(&paths, &name)?,
+            WineAction::Update { name } => wine_releases::update(&paths, &name)?,
+            WineAction::Remove { name } => wine_releases::remove(&paths, &name)?,
             WineAction::Scan { format } => list_wine_runners(&paths, format)?,
             WineAction::Register { name, path } => {
                 runner::update_wine_registration(&paths, &name, Some(&path))?;

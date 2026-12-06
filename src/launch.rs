@@ -332,7 +332,9 @@ fn run_target(
     }
     let runner_lease = match &resolved_runner {
         runner::ResolvedRunner::Proton(proton) => releases::lease(paths, proton)?,
-        runner::ResolvedRunner::Wine(_) => None,
+        runner::ResolvedRunner::Wine(wine) => {
+            crate::wine_releases::lease(paths, &wine.runner_path())?
+        }
     };
     if detached {
         let code = lifecycle::detach(paths, command, runner_lease)?;
@@ -498,6 +500,7 @@ pub fn create_prefix_with_runtime(
             }
         }
         runner::ResolvedRunner::Wine(wine) => {
+            let _runner_lease = crate::wine_releases::lease(paths, &wine.runner_path())?;
             let wineboot = wine
                 .helper("wineboot")
                 .context("No wineboot helper found for the selected Wine runner")?;

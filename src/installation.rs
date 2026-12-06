@@ -93,6 +93,12 @@ pub fn install(paths: &Paths, options: InstallOptions) -> Result<()> {
         .runtime
         .unwrap_or(paths.settings()?.default_runtime());
     let selected_runner = runner::resolve_runtime(paths, runtime, options.runner.as_deref())?;
+    let _runner_lease = match &selected_runner {
+        runner::ResolvedRunner::Proton(_) => None,
+        runner::ResolvedRunner::Wine(wine) => {
+            crate::wine_releases::lease(paths, &wine.runner_path())?
+        }
+    };
     let runner_path = selected_runner.runner_path();
     let prefix = if options.isolated_prefix {
         let root = isolated_root(paths)?;
@@ -313,6 +319,12 @@ pub fn uninstall(paths: &Paths, id: &str, purge: bool) -> Result<()> {
         runtime,
         file.runner.as_ref().map(|runner| runner.name.as_str()),
     )?;
+    let _runner_lease = match &selected_runner {
+        runner::ResolvedRunner::Proton(_) => None,
+        runner::ResolvedRunner::Wine(wine) => {
+            crate::wine_releases::lease(paths, &wine.runner_path())?
+        }
+    };
     let runner_path = selected_runner.runner_path();
     let owner = if purge {
         Some(purge_owner(paths, id, &prefix)?)

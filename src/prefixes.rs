@@ -170,6 +170,7 @@ pub fn tool(
             Ok(first_failure)
         }
         runner::ResolvedRunner::Wine(wine) => {
+            let _runner_lease = crate::wine_releases::lease(paths, &wine.runner_path())?;
             launch::check_prefix(&prefix)?;
             if tool == "winetricks" {
                 let executable = wine
