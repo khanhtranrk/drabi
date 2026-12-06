@@ -62,7 +62,12 @@ impl WineRunner {
     pub fn helper(&self, name: &str) -> Option<PathBuf> {
         if let Some(directory) = &self.helpers_dir {
             let candidate = directory.join(name);
-            return runner::executable(&candidate).then_some(candidate);
+            if runner::executable(&candidate) {
+                return Some(candidate);
+            }
+            if name != "winetricks" {
+                return None;
+            }
         }
         env::var_os("PATH")
             .into_iter()

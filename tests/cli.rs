@@ -775,6 +775,62 @@ fn verifies_kron4ek_wine_checksum_file_when_asset_digest_is_unavailable() {
 }
 
 #[test]
+fn uses_host_winetricks_with_managed_wine_when_not_bundled() {
+    let sandbox = Sandbox::new();
+    let tools = sandbox.path("tools");
+    let prefix = sandbox.path("prefix");
+    let log = sandbox.path("winetricks-log");
+    let version = format!("wine-11.23-{}", kron4ek_arch());
+    write_kron4ek_fixture(&sandbox, true, None);
+    write_kron4ek_curl(&tools);
+    let install = sandbox.drabi_with_path(&["wine", "install", &version], &tools);
+    assert!(
+        install.status.success(),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    executable(
+        &tools.join("winetricks"),
+        &format!(
+            "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$WINEPREFIX\" \"$WINE\" \"$*\" > {:?}\n",
+            log
+        ),
+    );
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+    let output = sandbox.drabi_with_path(
+        &[
+            "prefix",
+            "winetricks",
+            "--prefix",
+            prefix.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            &version,
+            "corefonts",
+        ],
+        &tools,
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(log).unwrap(),
+        format!(
+            "{}|{}|corefonts\n",
+            prefix.display(),
+            sandbox
+                .path(&format!("data/drabi/runners/wine/{version}/bin/wine"))
+                .display()
+        )
+    );
+}
+
+#[test]
 fn reports_when_public_kron4ek_tkg_builds_are_unavailable() {
     let sandbox = Sandbox::new();
     let tools = sandbox.path("tools");
