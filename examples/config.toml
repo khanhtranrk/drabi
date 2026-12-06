@@ -8,3 +8,9 @@ default.runner = "dw"
 
 [runtimes.umu.external_runners]
 dw = "~/.local/share/Steam/compatibilitytools.d/DW-Proton Latest"
+
+[runtimes.wine]
+default.runner = "wine-staging"
+
+[runtimes.wine.external_runners]
+wine-staging = "/usr/bin/wine-staging"
