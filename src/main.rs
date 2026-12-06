@@ -814,31 +814,50 @@ fn edit_game(paths: &Paths, id: &str) -> Result<()> {
 }
 
 fn doctor(paths: &Paths) -> Result<i32> {
+    let settings = paths.settings()?;
+    let runtime = settings.default_runtime();
+    let runtime_name = match runtime {
+        Runtime::Umu => "umu",
+        Runtime::Wine => "wine",
+    };
+    println!("Runtime: {runtime_name}");
     let umu = runtime::entry(paths);
     let installed = runner::executable(&umu);
-    println!(
-        "UMU: {}",
-        if installed {
-            umu.display().to_string()
-        } else {
-            "missing. Use drabi update to install".into()
-        }
-    );
-    let mut failed = !installed;
-    for dependency in ["curl", "python3"] {
-        let found = std::env::var_os("PATH").unwrap_or_default();
-        let available =
-            std::env::split_paths(&found).any(|dir| runner::executable(&dir.join(dependency)));
+    let mut failed = false;
+    if runtime == Runtime::Umu {
         println!(
-            "{dependency}: {}",
-            if available {
-                "found"
+            "UMU: {}",
+            if installed {
+                umu.display().to_string()
             } else {
-                "missing from PATH"
+                "missing. Use drabi update to install".into()
             }
         );
-        failed |= !available;
+        failed |= !installed;
+        let python_available = path_has_executable("python3");
+        println!(
+            "python3: {}",
+            if python_available {
+                "found"
+            } else {
+                "missing (required by UMU)"
+            }
+        );
+        if !python_available {
+            eprintln!("error: python3 is missing from PATH (required by UMU)");
+            failed = true;
+        }
+    } else {
+        println!("UMU: not required for the selected Wine runtime");
     }
+    println!(
+        "curl: {}",
+        if path_has_executable("curl") {
+            "found"
+        } else {
+            "missing (managed runner downloads unavailable)"
+        }
+    );
     for tool in ["gamescope", "gamemoderun", "mangohud", "mangoapp"] {
         let state = if performance::find_tool(tool).is_some() {
             "found"
@@ -847,30 +866,79 @@ fn doctor(paths: &Paths) -> Result<i32> {
         };
         println!("{tool}: {state}");
     }
-    let settings = paths.settings()?;
-    let external_runners = settings
-        .runtime_settings(Runtime::Umu)
-        .map(|settings| &settings.external_runners);
-    let external_count = external_runners.map_or(0, |runners| runners.len());
-    for (name, path) in external_runners.into_iter().flatten() {
-        if !runner::executable(&paths.absolute(path)?.join("proton")) {
-            eprintln!(
-                "error: runner {name:?} has no executable proton script at {}",
-                path.display()
+    let selected = settings
+        .runtime_settings(runtime)
+        .and_then(|settings| settings.default.runner.as_deref());
+    match runtime {
+        Runtime::Umu => {
+            let external_runners = settings
+                .runtime_settings(Runtime::Umu)
+                .map(|settings| &settings.external_runners);
+            let external_count = external_runners.map_or(0, |runners| runners.len());
+            for (name, path) in external_runners.into_iter().flatten() {
+                if !runner::executable(&paths.absolute(path)?.join("proton")) {
+                    eprintln!(
+                        "error: runner {name:?} has no executable proton script at {}",
+                        path.display()
+                    );
+                    failed = true;
+                }
+            }
+            let managed = runner::scan(paths)?;
+            let steam_count = releases::steam_runners(paths).count();
+            println!(
+                "Proton: {} discovered, {} registered, {steam_count} Steam",
+                managed.len(),
+                external_count
             );
-            failed = true;
+            if managed.is_empty() && external_count == 0 && steam_count == 0 {
+                eprintln!("error: use drabi proton register <name> <path> to register Proton");
+                failed = true;
+            }
+            match runner::resolve(paths, selected) {
+                Ok(proton) => println!("Proton runner: {}", proton.display()),
+                Err(error) => {
+                    eprintln!("error: Proton: {error:#}");
+                    failed = true;
+                }
+            }
         }
-    }
-    let managed = runner::scan(paths)?;
-    let steam_count = releases::steam_runners(paths).count();
-    println!(
-        "Proton: {} discovered, {} registered, {steam_count} Steam",
-        managed.len(),
-        external_count
-    );
-    if managed.is_empty() && external_count == 0 && steam_count == 0 {
-        eprintln!("error: use drabi proton register <name> <path> to register Proton");
-        failed = true;
+        Runtime::Wine => {
+            let external_runners = settings
+                .runtime_settings(Runtime::Wine)
+                .map(|settings| &settings.external_runners);
+            let external_count = external_runners.map_or(0, |runners| runners.len());
+            let managed = wine_runner::scan_managed(paths)?;
+            let system = wine_runner::scan_system();
+            println!(
+                "Wine: {} managed, {} registered, {} system",
+                managed.len(),
+                external_count,
+                system.len()
+            );
+            match runner::resolve_runtime(paths, Runtime::Wine, selected) {
+                Ok(runner::ResolvedRunner::Wine(wine)) => {
+                    println!("Wine runner: {}", wine.executable.display());
+                    match wine.helper("wineboot") {
+                        Some(path) => println!("wineboot: {}", path.display()),
+                        None => {
+                            eprintln!(
+                                "error: no wineboot helper found for the selected Wine runner"
+                            );
+                            failed = true;
+                        }
+                    }
+                }
+                Ok(runner::ResolvedRunner::Proton(_)) => {
+                    eprintln!("error: Wine runtime resolved to a Proton runner");
+                    failed = true;
+                }
+                Err(error) => {
+                    eprintln!("error: Wine: {error:#}");
+                    failed = true;
+                }
+            }
+        }
     }
     for id in game_ids(paths)? {
         let result = paths.load_game(&id).and_then(|file| {
@@ -884,8 +952,16 @@ fn doctor(paths: &Paths) -> Result<i32> {
                     directory.display()
                 );
             }
-            runner::resolve(
+            let game_runtime = file.runtime.unwrap_or_else(|| {
+                if file.runner.is_some() {
+                    Runtime::Umu
+                } else {
+                    runtime
+                }
+            });
+            runner::resolve_runtime(
                 paths,
+                game_runtime,
                 file.runner.as_ref().map(|runner| runner.name.as_str()),
             )?;
             let prefix = launch::prefix_path(
@@ -906,4 +982,10 @@ fn doctor(paths: &Paths) -> Result<i32> {
         }
     }
     Ok(i32::from(failed))
+}
+
+fn path_has_executable(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|directory| runner::executable(&directory.join(name)))
+    })
 }
