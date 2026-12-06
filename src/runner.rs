@@ -1,4 +1,4 @@
-use crate::config::{Paths, Settings, atomic_write, validate_id};
+use crate::config::{Paths, Runtime, Settings, atomic_write, validate_id};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
@@ -44,11 +44,14 @@ pub fn scan(paths: &Paths) -> Result<BTreeMap<String, PathBuf>> {
 pub fn resolve(paths: &Paths, requested: Option<&str>) -> Result<PathBuf> {
     let settings = paths.settings()?;
     let managed = scan(paths)?;
-    if let Some(name) = requested.or(settings.default_runner.as_deref()) {
+    let umu = settings.runtime_settings(Runtime::Umu);
+    if let Some(name) =
+        requested.or_else(|| umu.and_then(|settings| settings.default.runner.as_deref()))
+    {
         if name.contains('/') {
             return validate(&paths.absolute(Path::new(name))?);
         }
-        if let Some(path) = settings.external_runners.get(name) {
+        if let Some(path) = umu.and_then(|settings| settings.external_runners.get(name)) {
             return validate(&paths.absolute(path)?);
         }
         return managed
@@ -60,9 +63,8 @@ pub fn resolve(paths: &Paths, requested: Option<&str>) -> Result<PathBuf> {
             .with_context(|| format!("Unknown Proton runner {name:?}. Run drabi proton list"));
     }
 
-    settings
-        .external_runners
-        .values()
+    umu.into_iter()
+        .flat_map(|settings| settings.external_runners.values())
         .find_map(|path| paths.absolute(path).and_then(|path| validate(&path)).ok())
         .or_else(|| managed.into_values().next())
         .or_else(|| {
@@ -75,25 +77,25 @@ pub fn update_registration(paths: &Paths, name: &str, path: Option<&Path>) -> Re
     validate_id(name)?;
     let _lock = paths.lock_config()?;
     let mut settings: Settings = paths.settings()?;
+    let umu = settings.runtime_settings_mut(Runtime::Umu);
     if let Some(path) = path {
         ensure!(
             !scan(paths)?.contains_key(name),
             "A discovered runner already uses {name:?}"
         );
         ensure!(
-            !settings.external_runners.contains_key(name),
+            !umu.external_runners.contains_key(name),
             "Runner {name:?} is already registered"
         );
-        settings
-            .external_runners
+        umu.external_runners
             .insert(name.to_owned(), validate(&paths.absolute(path)?)?);
     } else {
         ensure!(
-            settings.external_runners.remove(name).is_some(),
+            umu.external_runners.remove(name).is_some(),
             "Unknown external runner {name:?}"
         );
-        if settings.default_runner.as_deref() == Some(name) {
-            settings.default_runner = None;
+        if umu.default.runner.as_deref() == Some(name) {
+            umu.default.runner = None;
         }
     }
     atomic_write(

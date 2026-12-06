@@ -898,6 +898,92 @@ fn opens_registry_editor_and_control_panel_in_the_selected_prefix() {
 }
 
 #[test]
+fn loads_runtime_scoped_defaults_and_preserves_legacy_configurations() {
+    let sandbox = Sandbox::new();
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    let config = sandbox.path("config/drabi/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, include_str!("../examples/config.toml")).unwrap();
+    let example_runners = sandbox.ok(&["proton", "list"]);
+    assert!(String::from_utf8_lossy(&example_runners.stdout).contains("dw"));
+
+    fs::write(
+        &config,
+        r#"
+[default]
+runtime = "wine"
+prefix = "~/.wine-custom"
+
+[runtimes.umu]
+default.runner = "dw-11.0"
+
+[runtimes.umu.external_runners]
+"dw-11.0" = "~/proton"
+
+[runtimes.wine]
+default.runner = "wine-staging"
+
+[runtimes.wine.external_runners]
+wine-staging = "~/wine"
+"#,
+    )
+    .unwrap();
+
+    let runners = sandbox.ok(&["proton", "list"]);
+    let runners = String::from_utf8(runners.stdout).unwrap();
+    assert!(runners.contains("dw-11.0"));
+    assert!(!runners.contains("wine-staging"));
+
+    sandbox.ok(&[
+        "game",
+        "add",
+        "--id",
+        "wine-game",
+        "--name",
+        "Wine Game",
+        "--exe",
+        exe.to_str().unwrap(),
+    ]);
+    let game = sandbox.ok(&["game", "show", "wine-game", "--format", "json"]);
+    assert!(String::from_utf8_lossy(&game.stdout).contains("\"runtime\": \"wine\""));
+
+    fs::write(
+        &config,
+        "default_runner = \"legacy-proton\"\ndefault_prefix = \"~/.wine\"\n[external_runners]\nlegacy-proton = \"~/proton\"\n",
+    )
+    .unwrap();
+    let legacy_runners = sandbox.ok(&["proton", "list"]);
+    assert!(String::from_utf8_lossy(&legacy_runners.stdout).contains("legacy-proton"));
+    let additional_proton = sandbox.path("additional-proton");
+    executable(&additional_proton.join("proton"), "#!/bin/sh\nexit 0\n");
+    sandbox.ok(&[
+        "proton",
+        "register",
+        "additional",
+        additional_proton.to_str().unwrap(),
+    ]);
+    let migrated_config = fs::read_to_string(&config).unwrap();
+    assert!(migrated_config.contains("[default]"));
+    assert!(migrated_config.contains("prefix = \"~/.wine\""));
+    assert!(migrated_config.contains("legacy-proton"));
+    assert!(!migrated_config.contains("default_runner ="));
+    assert!(!migrated_config.contains("[external_runners]"));
+
+    let legacy_game = sandbox.path("config/drabi/games/legacy-game.toml");
+    fs::write(
+        &legacy_game,
+        format!(
+            "[game]\nid = \"legacy-game\"\nname = \"Legacy Game\"\nexe = {:?}\n\n[runner]\nname = \"legacy-proton\"\n",
+            exe
+        ),
+    )
+    .unwrap();
+    let legacy_game = sandbox.ok(&["game", "show", "legacy-game"]);
+    assert!(String::from_utf8_lossy(&legacy_game.stdout).contains("name = \"legacy-proton\""));
+}
+
+#[test]
 fn resolves_global_defaults_then_uses_the_first_available_runner() {
     let sandbox = Sandbox::new();
     let exe = sandbox.path("Game.exe");

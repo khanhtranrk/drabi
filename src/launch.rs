@@ -67,13 +67,13 @@ pub struct Options {
 pub fn prefix_path(paths: &Paths, requested: Option<&Path>) -> Result<PathBuf> {
     match requested {
         Some(path) => paths.absolute(path),
-        None => match paths.settings()?.default_prefix {
+        None => match paths.settings()?.default_prefix() {
             Some(path) => {
                 ensure!(
                     path.is_absolute() || path.starts_with("~"),
-                    "default_prefix must be an absolute or ~/ path"
+                    "default.prefix must be an absolute or ~/ path"
                 );
-                paths.absolute(&path)
+                paths.absolute(path)
             }
             None => Ok(paths.home.join(".wine")),
         },

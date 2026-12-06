@@ -14,7 +14,7 @@ mod runtime;
 
 use anyhow::{Context, Result, ensure};
 use clap::{CommandFactory, Parser, Subcommand};
-use config::{Game, GameFile, Paths, Prefix, Runner, atomic_write, parse_game};
+use config::{Game, GameFile, Paths, Prefix, Runner, Runtime, atomic_write, parse_game};
 use std::{
     fs,
     io::{self, IsTerminal, Write},
@@ -372,7 +372,11 @@ struct RunnerRow {
 fn list_runners(paths: &Paths, external_requested: bool, format: output::Format) -> Result<()> {
     let managed = runner::scan(paths)?;
     let external = if external_requested {
-        paths.settings()?.external_runners
+        paths
+            .settings()?
+            .runtime_settings(Runtime::Umu)
+            .map(|settings| settings.external_runners.clone())
+            .unwrap_or_default()
     } else {
         Default::default()
     };
@@ -463,6 +467,7 @@ fn game_action(paths: &Paths, action: GameAction) -> Result<()> {
             };
             let exe = paths.absolute(&exe)?;
             ensure!(exe.is_file(), "Executable not found at {}", exe.display());
+            let runtime = paths.settings()?.default_runtime();
 
             let file = GameFile::new(
                 Game {
@@ -480,6 +485,7 @@ fn game_action(paths: &Paths, action: GameAction) -> Result<()> {
                     .as_deref()
                     .map(|path| paths.absolute(path).map(|path| Prefix { path }))
                     .transpose()?,
+                runtime,
             );
             file.register(paths)?;
             artwork::discover(paths, &file);
@@ -671,7 +677,11 @@ fn doctor(paths: &Paths) -> Result<i32> {
         println!("{tool}: {state}");
     }
     let settings = paths.settings()?;
-    for (name, path) in &settings.external_runners {
+    let external_runners = settings
+        .runtime_settings(Runtime::Umu)
+        .map(|settings| &settings.external_runners);
+    let external_count = external_runners.map_or(0, |runners| runners.len());
+    for (name, path) in external_runners.into_iter().flatten() {
         if !runner::executable(&paths.absolute(path)?.join("proton")) {
             eprintln!(
                 "error: runner {name:?} has no executable proton script at {}",
@@ -685,9 +695,9 @@ fn doctor(paths: &Paths) -> Result<i32> {
     println!(
         "Proton: {} discovered, {} registered, {steam_count} Steam",
         managed.len(),
-        settings.external_runners.len()
+        external_count
     );
-    if managed.is_empty() && settings.external_runners.is_empty() && steam_count == 0 {
+    if managed.is_empty() && external_count == 0 && steam_count == 0 {
         eprintln!("error: use drabi proton register <name> <path> to register Proton");
         failed = true;
     }

@@ -1,7 +1,9 @@
 mod discovery;
 
 use crate::{
-    config::{Game, GameFile, Installation, Paths, Prefix, Runner, atomic_write, validate_id},
+    config::{
+        Game, GameFile, Installation, Paths, Prefix, Runner, Runtime, atomic_write, validate_id,
+    },
     desktop, launch, runner,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -156,6 +158,7 @@ fn finish_install(
         Some(Prefix {
             path: prefix.clone(),
         }),
+        Runtime::Umu,
     );
     file.installation = Some(Installation {
         registry_key: candidate.registry_key,
