@@ -1,6 +1,6 @@
 [package]
 name = "drabi"
-version = "0.1.3"
+version = "0.1.6"
 edition = "2024"
 default-run = "drabi"
 rust-version = "1.89"
