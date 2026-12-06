@@ -81,6 +81,15 @@ pub enum ResolvedRunner {
     Wine(WineRunner),
 }
 
+impl ResolvedRunner {
+    pub fn runner_path(&self) -> PathBuf {
+        match self {
+            Self::Proton(path) => path.clone(),
+            Self::Wine(wine) => wine.runner_path(),
+        }
+    }
+}
+
 pub fn resolve_runtime(
     paths: &Paths,
     runtime: Runtime,

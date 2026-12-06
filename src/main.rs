@@ -96,6 +96,8 @@ enum GameAction {
         exe: Option<PathBuf>,
         #[arg(long)]
         runner: Option<String>,
+        #[arg(long, value_enum)]
+        runtime: Option<Runtime>,
         #[arg(long)]
         prefix: Option<PathBuf>,
         #[arg(long)]
@@ -572,6 +574,7 @@ fn game_action(paths: &Paths, action: GameAction) -> Result<()> {
             name,
             exe,
             runner,
+            runtime,
             prefix,
             working_dir,
         } => {
@@ -584,7 +587,10 @@ fn game_action(paths: &Paths, action: GameAction) -> Result<()> {
             };
             let exe = paths.absolute(&exe)?;
             ensure!(exe.is_file(), "Executable not found at {}", exe.display());
-            let runtime = paths.settings()?.default_runtime();
+            let runtime = runtime.unwrap_or(paths.settings()?.default_runtime());
+            if let Some(name) = runner.as_deref() {
+                runner::resolve_runtime(paths, runtime, Some(name))?;
+            }
 
             let file = GameFile::new(
                 Game {

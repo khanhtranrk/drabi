@@ -1280,6 +1280,219 @@ fn rejects_proton_and_wine_runner_runtime_mismatches_before_launch() {
 }
 
 #[test]
+fn persists_game_runtime_and_allows_explicit_runtime_override() {
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(sandbox.path("config/drabi")).unwrap();
+    fs::write(
+        sandbox.path("config/drabi/config.toml"),
+        "[default]\nruntime = \"wine\"\n",
+    )
+    .unwrap();
+    let wine_root = sandbox.path("wine-build");
+    executable(&wine_root.join("bin/wine"), "#!/bin/sh\nexit 0\n");
+    sandbox.ok(&[
+        "wine",
+        "register",
+        "wine-build",
+        wine_root.to_str().unwrap(),
+    ]);
+    let proton = sandbox.path("proton-build");
+    executable(&proton.join("proton"), "#!/bin/sh\nexit 0\n");
+    sandbox.ok(&[
+        "proton",
+        "register",
+        "proton-build",
+        proton.to_str().unwrap(),
+    ]);
+
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    let prefix = sandbox.path("prefix");
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+    let mismatch = sandbox.drabi(&[
+        "game",
+        "add",
+        "--id",
+        "mismatch",
+        "--name",
+        "Mismatch",
+        "--exe",
+        exe.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "proton-build",
+    ]);
+    assert!(!mismatch.status.success());
+    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("belongs to Proton"));
+    assert!(!sandbox.path("config/drabi/games/mismatch.toml").exists());
+
+    sandbox.ok(&[
+        "game",
+        "add",
+        "--id",
+        "wine-game",
+        "--name",
+        "Wine Game",
+        "--exe",
+        exe.to_str().unwrap(),
+        "--prefix",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "wine-build",
+    ]);
+    let game = sandbox.ok(&["game", "show", "wine-game", "--format", "json"]);
+    let game: serde_json::Value = serde_json::from_slice(&game.stdout).unwrap();
+    assert_eq!(game["runtime"], "wine");
+
+    let saved = sandbox.ok(&["run", "wine-game", "--dry-run"]);
+    let saved = String::from_utf8_lossy(&saved.stdout);
+    assert!(saved.contains("Runtime: wine"));
+    assert!(saved.contains(&wine_root.join("bin/wine").display().to_string()));
+
+    let overridden = sandbox.ok(&[
+        "run",
+        "wine-game",
+        "--runtime",
+        "umu",
+        "--runner",
+        "proton-build",
+        "--dry-run",
+    ]);
+    let overridden = String::from_utf8_lossy(&overridden.stdout);
+    assert!(overridden.contains("Runtime: umu"));
+    assert!(overridden.contains(&format!("PROTONPATH={}", proton.display())));
+
+    let legacy_game = sandbox.path("config/drabi/games/legacy-game.toml");
+    fs::write(
+        &legacy_game,
+        format!(
+            "[game]\nid = \"legacy-game\"\nname = \"Legacy Game\"\nexe = {:?}\n\n[runner]\nname = \"proton-build\"\n\n[prefix]\npath = {:?}\n",
+            exe, prefix
+        ),
+    )
+    .unwrap();
+    let legacy = sandbox.ok(&["run", "legacy-game", "--dry-run"]);
+    let legacy = String::from_utf8_lossy(&legacy.stdout);
+    assert!(legacy.contains("Runtime: umu"));
+    assert!(legacy.contains(&format!("PROTONPATH={}", proton.display())));
+}
+
+#[test]
+fn game_install_and_uninstall_use_the_saved_wine_runtime() {
+    let sandbox = Sandbox::new();
+    let wine_root = sandbox.path("wine-build");
+    let wine_log = sandbox.path("wine.log");
+    executable(
+        &wine_root.join("bin/wine"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+case "$1" in
+    */Setup.exe)
+        mkdir -p "$WINEPREFIX/drive_c/Games/Sample"
+        cp "$HOME/payload" "$WINEPREFIX/drive_c/Games/Sample/Sample.exe"
+        cp "$HOME/payload" "$WINEPREFIX/drive_c/Games/Sample/unins000.exe"
+        cp "$HOME/registry" "$WINEPREFIX/user.reg"
+        printf 'installer:%s\n' "$WINEPREFIX" >> {:?}
+        ;;
+    */unins000.exe)
+        [ "$#" = 2 ] && [ "$2" = '/confirm=Sample Game' ]
+        rm "$WINEPREFIX/user.reg" "$WINEPREFIX/drive_c/Games/Sample/Sample.exe"
+        printf 'uninstaller:%s\n' "$WINEPREFIX" >> {:?}
+        ;;
+    *) exit 99 ;;
+esac
+"#,
+            wine_log, wine_log
+        ),
+    );
+    executable(
+        &wine_root.join("bin/wineboot"),
+        r#"#!/bin/sh
+mkdir -p "$WINEPREFIX/drive_c"
+printf 'WINE REGISTRY Version 2\n' > "$WINEPREFIX/system.reg"
+"#,
+    );
+    sandbox.ok(&[
+        "wine",
+        "register",
+        "wine-build",
+        wine_root.to_str().unwrap(),
+    ]);
+    fs::write(sandbox.path("Setup.exe"), "").unwrap();
+    discovery_pe(&sandbox.path("payload"));
+    fs::write(
+        sandbox.path("registry"),
+        r#"WINE REGISTRY Version 2
+[Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Sample] 123
+"DisplayName"="Sample Game"
+"DisplayVersion"="1.2.3"
+"Publisher"="Sample Studio"
+"InstallLocation"="C:\\Games\\Sample"
+"UninstallString"="\"C:\\Games\\Sample\\unins000.exe\" \"/confirm=Sample Game\""
+"#,
+    )
+    .unwrap();
+
+    let prefix = sandbox.path("Wine Prefix");
+    sandbox.ok(&[
+        "game",
+        "install",
+        sandbox.path("Setup.exe").to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "wine-build",
+        "--prefix",
+        prefix.to_str().unwrap(),
+        "--id",
+        "wine-sample",
+    ]);
+    let shown = sandbox.ok(&["game", "show", "wine-sample", "--format", "json"]);
+    let game: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(game["runtime"], "wine");
+    assert_eq!(
+        game["runner"]["name"].as_str().unwrap(),
+        wine_root.to_str().unwrap()
+    );
+    assert!(
+        fs::read_to_string(&wine_log)
+            .unwrap()
+            .contains(&format!("installer:{}", prefix.display()))
+    );
+
+    let mut uninstall = Command::new(env!("CARGO_BIN_EXE_drabi"));
+    uninstall
+        .env("HOME", sandbox.0.path())
+        .env("XDG_CONFIG_HOME", sandbox.path("config"))
+        .env("XDG_DATA_HOME", sandbox.path("data"))
+        .args(["game", "uninstall", "wine-sample"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = uninstall.spawn().unwrap();
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(b"yes\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        fs::read_to_string(&wine_log)
+            .unwrap()
+            .contains(&format!("uninstaller:{}", prefix.display()))
+    );
+    assert!(!sandbox.path("config/drabi/games/wine-sample.toml").exists());
+    assert!(!sandbox.path("data/drabi/umu").exists());
+}
+
+#[test]
 fn resolves_global_defaults_then_uses_the_first_available_runner() {
     let sandbox = Sandbox::new();
     let exe = sandbox.path("Game.exe");

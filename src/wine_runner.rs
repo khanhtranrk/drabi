@@ -51,6 +51,14 @@ impl WineRunner {
         }
     }
 
+    pub fn runner_path(&self) -> PathBuf {
+        self.helpers_dir
+            .as_deref()
+            .and_then(Path::parent)
+            .unwrap_or(&self.executable)
+            .to_owned()
+    }
+
     pub fn helper(&self, name: &str) -> Option<PathBuf> {
         if let Some(directory) = &self.helpers_dir {
             let candidate = directory.join(name);

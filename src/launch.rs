@@ -452,10 +452,6 @@ pub fn check_prefix(prefix: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn create_prefix(paths: &Paths, prefix: Option<&Path>, runner: Option<&str>) -> Result<i32> {
-    create_prefix_with_runtime(paths, prefix, Runtime::Umu, runner)
-}
-
 pub fn create_prefix_with_runtime(
     paths: &Paths,
     prefix: Option<&Path>,
