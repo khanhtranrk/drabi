@@ -76,6 +76,102 @@ pub fn resolve(paths: &Paths, requested: Option<&str>) -> Result<PathBuf> {
         .context("No Proton runner found. Use drabi proton install latest")
 }
 
+pub enum ResolvedRunner {
+    Proton(PathBuf),
+    Wine(WineRunner),
+}
+
+pub fn resolve_runtime(
+    paths: &Paths,
+    runtime: Runtime,
+    requested: Option<&str>,
+) -> Result<ResolvedRunner> {
+    let settings = paths.settings()?;
+    match runtime {
+        Runtime::Umu => {
+            let selected = requested.or_else(|| {
+                settings
+                    .runtime_settings(Runtime::Umu)
+                    .and_then(|settings| settings.default.runner.as_deref())
+            });
+            if selected.is_some_and(|name| {
+                !name.contains('/')
+                    && !proton_runner_exists(paths, &settings, name)
+                    && wine_runner_exists(paths, &settings, name)
+            }) {
+                anyhow::bail!("Runner {selected:?} belongs to Wine; use --runtime wine");
+            }
+            Ok(ResolvedRunner::Proton(resolve(paths, requested)?))
+        }
+        Runtime::Wine => {
+            let wine_settings = settings.runtime_settings(Runtime::Wine);
+            let managed = wine_runner::scan_managed(paths)?;
+            let system = wine_runner::scan_system();
+            let name = requested
+                .or_else(|| wine_settings.and_then(|settings| settings.default.runner.as_deref()));
+            if let Some(name) = name {
+                if name.contains('/') {
+                    return Ok(ResolvedRunner::Wine(WineRunner::from_path(
+                        &paths.absolute(Path::new(name))?,
+                    )?));
+                }
+                if let Some(path) =
+                    wine_settings.and_then(|settings| settings.external_runners.get(name))
+                {
+                    return Ok(ResolvedRunner::Wine(WineRunner::from_path(
+                        &paths.absolute(path)?,
+                    )?));
+                }
+                if let Some(path) = managed.get(name) {
+                    return Ok(ResolvedRunner::Wine(WineRunner::from_path(path)?));
+                }
+                if let Some(path) = system.get(name) {
+                    return Ok(ResolvedRunner::Wine(WineRunner::from_path(path)?));
+                }
+                if proton_runner_exists(paths, &settings, name) {
+                    anyhow::bail!("Runner {name:?} belongs to Proton; use --runtime umu");
+                }
+                anyhow::bail!("Unknown Wine runner {name:?}. Run drabi wine scan");
+            }
+            wine_settings
+                .into_iter()
+                .flat_map(|settings| settings.external_runners.values())
+                .find_map(|path| {
+                    let path = paths.absolute(path).ok()?;
+                    WineRunner::from_path(&path).ok()
+                })
+                .or_else(|| {
+                    managed
+                        .into_values()
+                        .find_map(|path| WineRunner::from_path(&path).ok())
+                })
+                .or_else(|| {
+                    system
+                        .into_values()
+                        .find_map(|path| WineRunner::from_path(&path).ok())
+                })
+                .map(ResolvedRunner::Wine)
+                .context("No Wine runner found. Run drabi wine scan")
+        }
+    }
+}
+
+fn wine_runner_exists(paths: &Paths, settings: &Settings, name: &str) -> bool {
+    settings
+        .runtime_settings(Runtime::Wine)
+        .is_some_and(|settings| settings.external_runners.contains_key(name))
+        || wine_runner::scan_managed(paths).is_ok_and(|runners| runners.contains_key(name))
+        || wine_runner::scan_system().contains_key(name)
+}
+
+fn proton_runner_exists(paths: &Paths, settings: &Settings, name: &str) -> bool {
+    settings
+        .runtime_settings(Runtime::Umu)
+        .is_some_and(|settings| settings.external_runners.contains_key(name))
+        || scan(paths).is_ok_and(|runners| runners.contains_key(name))
+        || crate::releases::steam_runner(paths, name).is_some()
+}
+
 pub fn update_registration(paths: &Paths, name: &str, path: Option<&Path>) -> Result<()> {
     validate_id(name)?;
     let _lock = paths.lock_config()?;

@@ -9,6 +9,7 @@ use std::{
 #[derive(Clone, Debug)]
 pub struct WineRunner {
     pub executable: PathBuf,
+    helpers_dir: Option<PathBuf>,
 }
 
 impl WineRunner {
@@ -25,6 +26,7 @@ impl WineRunner {
                 .with_context(|| format!("Missing executable bin/wine in {}", root.display()))?;
             Ok(Self {
                 executable: executable.canonicalize()?,
+                helpers_dir: Some(helpers_dir),
             })
         } else {
             ensure!(
@@ -34,6 +36,7 @@ impl WineRunner {
             );
             Ok(Self {
                 executable: path.canonicalize()?,
+                helpers_dir: None,
             })
         }
     }
@@ -46,6 +49,18 @@ impl WineRunner {
         } else {
             Ok(Self::from_path(path)?.executable)
         }
+    }
+
+    pub fn helper(&self, name: &str) -> Option<PathBuf> {
+        if let Some(directory) = &self.helpers_dir {
+            let candidate = directory.join(name);
+            return runner::executable(&candidate).then_some(candidate);
+        }
+        env::var_os("PATH")
+            .into_iter()
+            .flat_map(|path| env::split_paths(&path).collect::<Vec<_>>())
+            .map(|directory| directory.join(name))
+            .find(|candidate| runner::executable(candidate))
     }
 }
 

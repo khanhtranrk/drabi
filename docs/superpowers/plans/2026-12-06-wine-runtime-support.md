@@ -88,10 +88,10 @@
 - Add Wine prefix initialization with the selected runner's `wineboot --init`.
 - Route `winecfg`, `regedit`, `control`, and Winetricks through the selected runtime and `WINEPREFIX`.
 
-- [ ] **Step 1: Write failing fixture tests** asserting runtime mismatch rejection, Wine dry-run argv, Wine launch exit status, Wine prefix creation via `wineboot --init`, and that neither operation invokes the UMU fixture.
-- [ ] **Step 2: Run focused tests** and confirm they fail against current UMU-only launch.
-- [ ] **Step 3: Implement runtime-specific command builders and prefix tool dispatch** while preserving UMU's current environment cleanup and Proton compatibility runtime handling.
-- [ ] **Step 4: Run focused tests**; also assert `--runtime umu --runner <wine>` fails before any fixture executes.
+- [x] **Step 1: Write failing fixture tests** asserting runtime mismatch rejection, Wine dry-run argv, Wine launch exit status, Wine prefix creation via `wineboot --init`, and that neither operation invokes the UMU fixture.
+- [x] **Step 2: Run focused tests** and confirm they fail against current UMU-only launch.
+- [x] **Step 3: Implement runtime-specific command builders and prefix tool dispatch** while preserving UMU's current environment cleanup and Proton compatibility runtime handling.
+- [x] **Step 4: Run focused tests**; also assert `--runtime umu --runner <wine>` fails before any fixture executes.
 - [ ] **Step 5: Commit** as `feat: launch and manage prefixes with Wine`.
 
 ### Task 4: Persist runtime across game operations

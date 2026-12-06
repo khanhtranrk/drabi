@@ -1,8 +1,8 @@
 use crate::{
-    config::{Paths, atomic_write},
+    config::{Paths, Runtime, atomic_write},
     launch, output, releases, runner, runtime,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -107,6 +107,7 @@ pub fn inspect(paths: &Paths, path: Option<&Path>, format: output::Format) -> Re
 pub fn winetricks(
     paths: &Paths,
     prefix: Option<&Path>,
+    runtime: Option<Runtime>,
     selection: Option<&str>,
     arguments: &[String],
 ) -> Result<i32> {
@@ -121,12 +122,13 @@ pub fn winetricks(
         _ => (prefix, arguments),
     };
     ensure!(!verbs.is_empty(), "Pass at least one Winetricks verb");
-    tool(paths, prefix, selection, "winetricks", verbs)
+    tool(paths, prefix, runtime, selection, "winetricks", verbs)
 }
 
 pub fn tool(
     paths: &Paths,
     prefix: Option<&Path>,
+    runtime: Option<Runtime>,
     selection: Option<&str>,
     tool: &str,
     verbs: &[String],
@@ -139,29 +141,58 @@ pub fn tool(
             .all(|verb| !verb.starts_with('-') && !verb.is_empty()),
         "Pass Winetricks verb names"
     );
-    let proton = runner::resolve(paths, selection)?;
-    let umu = runtime::ensure_installed(paths)?;
-    launch::check_prefix(&prefix)?;
-    let _runner_lease = releases::lease(paths, &proton)?;
-    if verbs.is_empty() {
-        let mut command = launch::umu_command(&umu, &prefix, &proton);
-        command.arg(tool);
-        return launch::exit_code(command);
-    }
-
-    // UMU can skip the whole invocation if any supplied verb is already installed.
-    let mut first_failure = 0;
-    for verb in verbs {
-        launch::check_prefix(&prefix)?;
-        let mut command = launch::umu_command(&umu, &prefix, &proton);
-        command.arg(tool).arg(verb);
-        let code = launch::exit_code(command)?;
-        if code != 0 {
-            eprintln!("warning: Winetricks verb {verb:?} exited with status {code}");
-            if first_failure == 0 {
-                first_failure = code;
+    let selected_runtime = runtime.unwrap_or(paths.settings()?.default_runtime());
+    match runner::resolve_runtime(paths, selected_runtime, selection)? {
+        runner::ResolvedRunner::Proton(proton) => {
+            let umu = runtime::ensure_installed(paths)?;
+            launch::check_prefix(&prefix)?;
+            let _runner_lease = releases::lease(paths, &proton)?;
+            if verbs.is_empty() {
+                let mut command = launch::umu_command(&umu, &prefix, &proton);
+                command.arg(tool);
+                return launch::exit_code(command);
             }
+
+            // UMU can skip the whole invocation if any supplied verb is already installed.
+            let mut first_failure = 0;
+            for verb in verbs {
+                launch::check_prefix(&prefix)?;
+                let mut command = launch::umu_command(&umu, &prefix, &proton);
+                command.arg(tool).arg(verb);
+                let code = launch::exit_code(command)?;
+                if code != 0 {
+                    eprintln!("warning: Winetricks verb {verb:?} exited with status {code}");
+                    if first_failure == 0 {
+                        first_failure = code;
+                    }
+                }
+            }
+            Ok(first_failure)
+        }
+        runner::ResolvedRunner::Wine(wine) => {
+            launch::check_prefix(&prefix)?;
+            if tool == "winetricks" {
+                let executable = wine
+                    .helper("winetricks")
+                    .context("Winetricks was not found beside the Wine runner or in PATH")?;
+                let mut first_failure = 0;
+                for verb in verbs {
+                    launch::check_prefix(&prefix)?;
+                    let mut command = launch::wine_runtime_command(executable.as_os_str(), &prefix);
+                    command.env("WINE", &wine.executable).arg(verb);
+                    let code = launch::exit_code_for_runtime(command, Runtime::Wine)?;
+                    if code != 0 {
+                        eprintln!("warning: Winetricks verb {verb:?} exited with status {code}");
+                        if first_failure == 0 {
+                            first_failure = code;
+                        }
+                    }
+                }
+                return Ok(first_failure);
+            }
+            let mut command = launch::wine_command(&wine, &prefix);
+            command.arg(tool.trim_end_matches(".exe")).args(verbs);
+            launch::exit_code_for_runtime(command, Runtime::Wine)
         }
     }
-    Ok(first_failure)
 }

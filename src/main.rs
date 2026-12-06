@@ -25,7 +25,10 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(version, about = "Launch Windows games on Linux with UMU and Proton")]
+#[command(
+    version,
+    about = "Launch Windows games on Linux with UMU/Proton or Wine"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Action,
@@ -229,18 +232,24 @@ enum PrefixAction {
     /// Open Wine configuration for an initialized prefix.
     Winecfg {
         path: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        runtime: Option<Runtime>,
         #[arg(long)]
         runner: Option<String>,
     },
     /// Open Registry Editor for an initialized prefix.
     Regedit {
         path: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        runtime: Option<Runtime>,
         #[arg(long)]
         runner: Option<String>,
     },
     /// Open the Windows Control Panel for an initialized prefix.
     Control {
         path: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        runtime: Option<Runtime>,
         #[arg(long)]
         runner: Option<String>,
     },
@@ -252,6 +261,8 @@ enum PrefixAction {
         /// Use this prefix instead of the configured default.
         #[arg(long)]
         prefix: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        runtime: Option<Runtime>,
         #[arg(long)]
         runner: Option<String>,
     },
@@ -264,6 +275,8 @@ enum PrefixAction {
     /// Initialize a prefix with the chosen runner.
     Create {
         path: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        runtime: Option<Runtime>,
         #[arg(long)]
         runner: Option<String>,
     },
@@ -347,28 +360,43 @@ fn execute(action: Action) -> Result<i32> {
         },
         Action::Prefix { command } => match command {
             PrefixAction::List { format } => prefixes::list(&paths, format)?,
-            PrefixAction::Winecfg { path, runner } => {
+            PrefixAction::Winecfg {
+                path,
+                runtime,
+                runner,
+            } => {
                 return prefixes::tool(
                     &paths,
                     path.as_deref(),
+                    runtime,
                     runner.as_deref(),
                     "winecfg.exe",
                     &[],
                 );
             }
-            PrefixAction::Regedit { path, runner } => {
+            PrefixAction::Regedit {
+                path,
+                runtime,
+                runner,
+            } => {
                 return prefixes::tool(
                     &paths,
                     path.as_deref(),
+                    runtime,
                     runner.as_deref(),
                     "regedit.exe",
                     &[],
                 );
             }
-            PrefixAction::Control { path, runner } => {
+            PrefixAction::Control {
+                path,
+                runtime,
+                runner,
+            } => {
                 return prefixes::tool(
                     &paths,
                     path.as_deref(),
+                    runtime,
                     runner.as_deref(),
                     "control.exe",
                     &[],
@@ -376,11 +404,30 @@ fn execute(action: Action) -> Result<i32> {
             }
             PrefixAction::Winetricks {
                 prefix,
+                runtime,
                 runner,
                 verbs,
-            } => return prefixes::winetricks(&paths, prefix.as_deref(), runner.as_deref(), &verbs),
-            PrefixAction::Create { path, runner } => {
-                return launch::create_prefix(&paths, path.as_deref(), runner.as_deref());
+            } => {
+                return prefixes::winetricks(
+                    &paths,
+                    prefix.as_deref(),
+                    runtime,
+                    runner.as_deref(),
+                    &verbs,
+                );
+            }
+            PrefixAction::Create {
+                path,
+                runtime,
+                runner,
+            } => {
+                let runtime = runtime.unwrap_or(paths.settings()?.default_runtime());
+                return launch::create_prefix_with_runtime(
+                    &paths,
+                    path.as_deref(),
+                    runtime,
+                    runner.as_deref(),
+                );
             }
             PrefixAction::Inspect { path, format } => {
                 prefixes::inspect(&paths, path.as_deref(), format)?
