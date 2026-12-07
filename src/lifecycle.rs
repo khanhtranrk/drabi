@@ -15,6 +15,7 @@ use std::{
 };
 
 static STOP: AtomicI32 = AtomicI32::new(0);
+const WINE_WORKER_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const WINE_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 
 extern "C" fn request_stop(signal: libc::c_int) {
@@ -315,11 +316,7 @@ pub fn run_wine_managed(
     }
     let mut child = worker.spawn().context("Starting the managed Wine worker")?;
     drop(ready_writer);
-    let mut ready = [0];
-    if let Err(error) = ready_reader.read_exact(&mut ready) {
-        let _ = child.wait();
-        return Err(error).context("Waiting for the managed Wine worker to initialize");
-    }
+    await_wine_worker_ready(&mut child, &mut ready_reader, WINE_WORKER_READY_TIMEOUT)?;
 
     let mut forwarded = None;
     loop {
@@ -340,6 +337,86 @@ pub fn run_wine_managed(
             forwarded = Some(code);
         }
         thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn await_wine_worker_ready(
+    child: &mut std::process::Child,
+    reader: &mut File,
+    timeout: Duration,
+) -> Result<()> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                anyhow::bail!("Managed Wine worker exited before readiness with {status}");
+            }
+            Ok(None) => {}
+            Err(error) => {
+                stop_unready_worker(child);
+                return Err(error).context("Checking the managed Wine worker before readiness");
+            }
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let status = stop_unready_worker(child);
+            anyhow::bail!(
+                "Timed out after {timeout:?} waiting for managed Wine worker readiness; worker stopped with {status}"
+            );
+        }
+
+        let mut descriptor = libc::pollfd {
+            fd: reader.as_raw_fd(),
+            events: libc::POLLIN | libc::POLLHUP,
+            revents: 0,
+        };
+        let poll_timeout_ms = remaining.as_millis().clamp(1, 100) as libc::c_int;
+        let result = unsafe { libc::poll(&mut descriptor, 1, poll_timeout_ms) };
+        if result == -1 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            stop_unready_worker(child);
+            return Err(error).context("Waiting for the managed Wine worker readiness pipe");
+        }
+        if result == 0 {
+            continue;
+        }
+
+        let mut ready = [0];
+        match reader.read(&mut ready) {
+            Ok(1) => return Ok(()),
+            Ok(_) => {
+                let status = stop_unready_worker(child);
+                anyhow::bail!(
+                    "Managed Wine worker exited before readiness after closing its readiness pipe with {status}"
+                );
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                stop_unready_worker(child);
+                return Err(error).context("Reading the managed Wine worker readiness pipe");
+            }
+        }
+    }
+}
+
+fn stop_unready_worker(child: &mut std::process::Child) -> ExitStatus {
+    if let Err(error) = child.kill() {
+        eprintln!("warning: could not stop unready Wine worker; retaining ownership: {error}");
+    }
+    match child.wait() {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("warning: could not reap unready Wine worker; retaining ownership: {error}");
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => return status,
+                    Ok(None) | Err(_) => thread::sleep(Duration::from_millis(100)),
+                }
+            }
+        }
     }
 }
 
@@ -696,6 +773,67 @@ mod tests {
 
     fn wine_identity(sandbox: &Path) -> crate::prefixes::PrefixIdentity {
         crate::prefixes::PrefixIdentity::from_transfer(sandbox.join("prefix"), None)
+    }
+
+    #[test]
+    fn await_wine_worker_ready_reports_worker_exit_before_readiness() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let command = Command::new("/bin/true");
+
+        let error = run_wine_managed(
+            &command,
+            Path::new("/missing/wineserver"),
+            wine_identity(sandbox.path()),
+            Vec::new(),
+            None,
+            || None,
+        )
+        .unwrap_err();
+
+        assert!(
+            format!("{error:#}").contains("exited before readiness"),
+            "unexpected worker startup error: {error:#}"
+        );
+    }
+
+    #[test]
+    fn await_wine_worker_ready_kills_and_reaps_worker_after_timeout() {
+        let mut pipe = [-1; 2];
+        assert_eq!(
+            unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        let mut reader = unsafe { File::from_raw_fd(pipe[0]) };
+        let writer = unsafe { File::from_raw_fd(pipe[1]) };
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            let result =
+                await_wine_worker_ready(&mut child, &mut reader, Duration::from_millis(25));
+            let status = child.try_wait().unwrap();
+            sender.send((result, status)).unwrap();
+        });
+
+        let result = receiver.recv_timeout(Duration::from_millis(250));
+        if result.is_err() {
+            assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) }, 0);
+        }
+        drop(writer);
+        let (result, status) = result.unwrap_or_else(|_| {
+            receiver
+                .recv_timeout(Duration::from_secs(2))
+                .expect("readiness waiter did not stop after test cleanup")
+        });
+        worker.join().unwrap();
+
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|error| format!("{error:#}").contains("Timed out")),
+            "expected a readiness timeout, got {result:?}"
+        );
+        assert!(status.is_some(), "unready Wine worker was not reaped");
     }
 
     #[test]
