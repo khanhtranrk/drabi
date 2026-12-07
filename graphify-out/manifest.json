@@ -54,21 +54,21 @@
     "semantic_hash": ""
   },
   "src/launch.rs": {
-    "mtime": 1796645183.7711031,
-    "seen": 1796645574.4507248,
-    "ast_hash": "4c13f83404de71c4b9fbe4b849bc07b0",
+    "mtime": 1796662806.4261868,
+    "seen": 1796663082.2747753,
+    "ast_hash": "323cdd889157ede397a8b406d179919a",
     "semantic_hash": ""
   },
   "src/lifecycle.rs": {
-    "mtime": 1796660820.1801329,
-    "seen": 1796660866.222079,
-    "ast_hash": "d68b40f612ae2bb4190740ab5834cd04",
+    "mtime": 1796663027.9534352,
+    "seen": 1796663082.2747774,
+    "ast_hash": "94ebdd29dca5796e0bc2ca61a9322461",
     "semantic_hash": ""
   },
   "src/main.rs": {
-    "mtime": 1796644970.7191727,
-    "seen": 1796645574.450733,
-    "ast_hash": "3b1c325d7e03ff726f65ffcfcfbd9a20",
+    "mtime": 1796663036.00534,
+    "seen": 1796663082.2747786,
+    "ast_hash": "cc4c8d164d1ff79e9409351aeff14221",
     "semantic_hash": ""
   },
   "src/output.rs": {
@@ -120,9 +120,9 @@
     "semantic_hash": ""
   },
   "tests/cli.rs": {
-    "mtime": 1796660631.906814,
-    "seen": 1796660866.2220926,
-    "ast_hash": "8d06bd1ed50054c661209227d999dd6b",
+    "mtime": 1796662806.4841862,
+    "seen": 1796663082.2747908,
+    "ast_hash": "e0bca62e8de9aadf0948e99bfeeea09a",
     "semantic_hash": ""
   },
   "tests/distribution.py": {
@@ -156,9 +156,9 @@
     "semantic_hash": ""
   },
   "docs/context.md": {
-    "mtime": 1796659025.286915,
-    "seen": 1796660866.2221005,
-    "ast_hash": "d729c941751212dfc28476d616399693",
+    "mtime": 1796662767.8733673,
+    "seen": 1796663082.2747986,
+    "ast_hash": "07365b0d1b35c6b39595804d8559dcda",
     "semantic_hash": ""
   },
   "docs/decisions/0001-delegate-runtime-to-umu.md": {
@@ -174,9 +174,9 @@
     "semantic_hash": ""
   },
   "docs/decisions/0003-wait-for-managed-wine-lifecycle.md": {
-    "mtime": 1796659025.287915,
-    "seen": 1796660866.2221048,
-    "ast_hash": "300a6a2cc9e16450821c8c35450a7eae",
+    "mtime": 1796662767.8732383,
+    "seen": 1796663082.274803,
+    "ast_hash": "4e296b9a906d3d461a0385b882c5c6f7",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-12-06-wine-runtime-support.md": {
@@ -198,9 +198,9 @@
     "semantic_hash": ""
   },
   "docs/user-guide.md": {
-    "mtime": 1796659025.2859151,
-    "seen": 1796660866.222122,
-    "ast_hash": "50e0acff9c0d1d386950b3f6b1498b7e",
+    "mtime": 1796662767.873572,
+    "seen": 1796663082.2748199,
+    "ast_hash": "ca0db696091aa4011df232bafe21acb0",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-12-07-wine-lifecycle-hardening.md": {

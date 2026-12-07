@@ -15,9 +15,10 @@ use std::{
 };
 
 static STOP: AtomicI32 = AtomicI32::new(0);
+pub(crate) const STARTUP_FAILURE_EXIT_CODE: i32 = 125;
 const WINE_WORKER_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const WINE_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
-const WINE_RETRY_NOTICE_INTERVAL: Duration = Duration::from_secs(30);
+const RETRY_NOTICE_INTERVAL: Duration = Duration::from_secs(30);
 
 extern "C" fn request_stop(signal: libc::c_int) {
     STOP.store(signal, Ordering::Relaxed);
@@ -173,23 +174,8 @@ pub fn detach(
         for fd in &lease_fds {
             supervisor.arg("--lease-fd").arg(fd.to_string());
         }
-        supervisor
-            .arg("--")
-            .arg(command.get_program())
-            .args(command.get_args());
-        if let Some(directory) = command.get_current_dir() {
-            supervisor.current_dir(directory);
-        }
-        for (key, value) in command.get_envs() {
-            match value {
-                Some(value) => {
-                    supervisor.env(key, value);
-                }
-                None => {
-                    supervisor.env_remove(key);
-                }
-            }
-        }
+        supervisor.arg("--");
+        append_command_invocation(&command, &mut supervisor);
         command = supervisor;
     }
     let directory = paths.data.join("logs");
@@ -263,6 +249,23 @@ fn configure_wine_worker(
     }
 }
 
+fn append_command_invocation(source: &Command, target: &mut Command) {
+    target.arg(source.get_program()).args(source.get_args());
+    if let Some(directory) = source.get_current_dir() {
+        target.current_dir(directory);
+    }
+    for (key, value) in source.get_envs() {
+        match value {
+            Some(value) => {
+                target.env(key, value);
+            }
+            None => {
+                target.env_remove(key);
+            }
+        }
+    }
+}
+
 pub fn run_wine_managed(
     command: &Command,
     wineserver: &Path,
@@ -287,23 +290,8 @@ pub fn run_wine_managed(
     for fd in &lease_fds {
         worker.arg("--lease-fd").arg(fd.to_string());
     }
-    worker
-        .arg("--")
-        .arg(command.get_program())
-        .args(command.get_args());
-    if let Some(directory) = command.get_current_dir() {
-        worker.current_dir(directory);
-    }
-    for (key, value) in command.get_envs() {
-        match value {
-            Some(value) => {
-                worker.env(key, value);
-            }
-            None => {
-                worker.env_remove(key);
-            }
-        }
-    }
+    worker.arg("--");
+    append_command_invocation(command, &mut worker);
     worker.process_group(0);
     unsafe {
         worker.pre_exec(move || {
@@ -325,6 +313,14 @@ pub fn run_wine_managed(
             .try_wait()
             .context("Checking the managed Wine worker status")?
         {
+            let mut result = [0];
+            ready_reader
+                .read_exact(&mut result)
+                .context("Reading the managed Wine worker result")?;
+            anyhow::ensure!(result[0] <= 1, "Invalid managed Wine worker result");
+            if result[0] == 1 {
+                anyhow::bail!("Managed Wine worker failed with {status}");
+            }
             return Ok(interrupted()
                 .or_else(shutdown_code)
                 .unwrap_or_else(|| crate::launch::status_code(status)));
@@ -421,11 +417,16 @@ fn stop_unready_worker(child: &mut std::process::Child) -> ExitStatus {
     }
 }
 
-pub fn notify_worker_ready(fd: i32) -> Result<()> {
+pub fn notify_worker_ready(fd: i32) -> Result<File> {
     let mut ready = unsafe { File::from_raw_fd(fd) };
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+        return Err(std::io::Error::last_os_error())
+            .context("Protecting the managed Wine worker result pipe");
+    }
     ready
         .write_all(&[1])
-        .context("Notifying the managed Wine worker parent")
+        .context("Notifying the managed Wine worker parent")?;
+    Ok(ready)
 }
 
 pub fn wait_runner(fds: &[i32], argv: &[OsString]) -> Result<i32> {
@@ -492,6 +493,8 @@ fn wait_wine_with_timeout(
     command.env("WINESERVER", wineserver);
     install_shutdown_handler()?;
     let mut last_retry_notice = None;
+    let mut last_prefix_identity_notice = None;
+    let mut last_shutdown_identity_notice = None;
     command.process_group(0);
 
     let interrupted_before_start = interrupted().or_else(shutdown_code);
@@ -511,16 +514,23 @@ fn wait_wine_with_timeout(
 
     loop {
         if let Err(error) = identity.verify_or_pin_created() {
-            eprintln!("warning: cannot verify leased Wine prefix before cleanup: {error:#}");
+            if should_report_retry_notice(&mut last_prefix_identity_notice, Instant::now()) {
+                eprintln!("warning: cannot verify leased Wine prefix before cleanup: {error:#}");
+            }
             thread::sleep(Duration::from_secs(1));
             continue;
         }
         match run_wineserver(command, wineserver, "-w", control_timeout) {
             Ok(()) => {
                 if let Err(error) = identity.verify() {
-                    eprintln!(
-                        "warning: leased Wine prefix changed during shutdown confirmation: {error:#}"
-                    );
+                    if should_report_retry_notice(
+                        &mut last_shutdown_identity_notice,
+                        Instant::now(),
+                    ) {
+                        eprintln!(
+                            "warning: leased Wine prefix changed during shutdown confirmation: {error:#}"
+                        );
+                    }
                     thread::sleep(retry_delay);
                     continue;
                 }
@@ -630,10 +640,8 @@ struct WineserverTimeout {
     argument: String,
 }
 
-fn should_report_wineserver_retry(last_notice: &mut Option<Instant>, now: Instant) -> bool {
-    if last_notice
-        .is_none_or(|last| now.saturating_duration_since(last) >= WINE_RETRY_NOTICE_INTERVAL)
-    {
+fn should_report_retry_notice(last_notice: &mut Option<Instant>, now: Instant) -> bool {
+    if last_notice.is_none_or(|last| now.saturating_duration_since(last) >= RETRY_NOTICE_INTERVAL) {
         *last_notice = Some(now);
         true
     } else {
@@ -648,7 +656,7 @@ fn report_wineserver_retry(
     argument: &str,
     error: &anyhow::Error,
 ) {
-    if should_report_wineserver_retry(last_notice, Instant::now()) {
+    if should_report_retry_notice(last_notice, Instant::now()) {
         eprintln!(
             "warning: Wine server recovery required: {} {argument} failed for prefix {}: {error:#}. Restore the selected runner's wineserver executable and runtime dependencies, then keep Drabi running; it will retry. Do not kill Drabi or remove or replace the prefix: shutdown has not been confirmed and Drabi is retaining ownership.",
             wineserver.display(),
@@ -905,5 +913,21 @@ fi
             fs::read_to_string(sandbox.path().join("server-events")).unwrap(),
             "-w\n"
         );
+    }
+
+    #[test]
+    fn recovery_notices_are_rate_limited() {
+        let now = Instant::now();
+        let mut last_notice = None;
+
+        assert!(should_report_retry_notice(&mut last_notice, now));
+        assert!(!should_report_retry_notice(
+            &mut last_notice,
+            now + Duration::from_secs(29)
+        ));
+        assert!(should_report_retry_notice(
+            &mut last_notice,
+            now + RETRY_NOTICE_INTERVAL
+        ));
     }
 }

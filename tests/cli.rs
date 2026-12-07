@@ -1792,6 +1792,94 @@ esac
 }
 
 #[test]
+fn post_exit_runs_when_umu_launcher_cannot_start_without_pre_launch_hook() {
+    let sandbox = Sandbox::new();
+    let runner = sandbox.path("runner");
+    let prefix = sandbox.path("prefix");
+    let exe = sandbox.path("Game.exe");
+    let umu_launcher = sandbox.path("data/drabi/umu/active/umu-run");
+    let post_exit = sandbox.path("post-exit");
+    let result = sandbox.path("post-exit-result");
+    executable(&runner.join("proton"), "#!/bin/sh\nexit 0\n");
+    fs::write(&exe, "").unwrap();
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+    sandbox.ok(&["proton", "register", "runner", runner.to_str().unwrap()]);
+    sandbox.ok(&[
+        "game",
+        "add",
+        "--id",
+        "demo",
+        "--name",
+        "Demo",
+        "--exe",
+        exe.to_str().unwrap(),
+        "--prefix",
+        prefix.to_str().unwrap(),
+    ]);
+    executable(
+        &post_exit,
+        &format!(
+            "#!/bin/sh\nprintf '%s' \"$DRABI_EXIT_CODE\" > {:?}\n",
+            result
+        ),
+    );
+    let game = sandbox.path("config/drabi/games/demo.toml");
+    let mut configuration = fs::read_to_string(&game).unwrap();
+    assert!(!configuration.contains("pre_launch"), "{configuration}");
+    configuration.push_str(&format!(
+        "\n[lifecycle]\npost_exit = [{:?}]\n",
+        post_exit.to_str().unwrap()
+    ));
+    fs::write(game, &configuration).unwrap();
+    executable(&umu_launcher, "#!/drabi-missing-interpreter\n");
+
+    let output = sandbox.drabi(&["run", "demo"]);
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Starting the managed UMU launcher"));
+    assert_eq!(
+        fs::read_to_string(result).unwrap(),
+        "125",
+        "launcher stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn wine_post_exit_receives_125_when_launcher_cannot_start() {
+    let sandbox = Sandbox::new();
+    let selected = sandbox.path("selected");
+    let prefix = sandbox.path("prefix");
+    let post_exit = sandbox.path("post-exit");
+    let result = sandbox.path("post-exit-result");
+    executable(&selected.join("wine"), "#!/drabi-missing-interpreter\n");
+    executable(&selected.join("wineserver"), "#!/bin/sh\nexit 0\n");
+    register_wine_game(&sandbox, &selected.join("wine"), &prefix);
+    executable(
+        &post_exit,
+        &format!(
+            "#!/bin/sh\nprintf '%s' \"$DRABI_EXIT_CODE\" > {:?}\n",
+            result
+        ),
+    );
+    let game = sandbox.path("config/drabi/games/demo.toml");
+    let mut configuration = fs::read_to_string(&game).unwrap();
+    assert!(!configuration.contains("pre_launch"), "{configuration}");
+    configuration.push_str(&format!(
+        "\n[lifecycle]\npost_exit = [{:?}]\n",
+        post_exit.to_str().unwrap()
+    ));
+    fs::write(game, configuration).unwrap();
+
+    let output = sandbox.drabi(&["run", "demo"]);
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Starting Wine"));
+    assert_eq!(fs::read_to_string(result).unwrap(), "125");
+}
+
+#[test]
 fn manages_verified_proton_releases_and_preserves_other_runners() {
     for (source, repo, tag, suffix) in [
         (
