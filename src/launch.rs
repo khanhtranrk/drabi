@@ -363,6 +363,9 @@ fn run_target(
     } else {
         None
     };
+    if matches!(&resolved_runner, runner::ResolvedRunner::Wine(_)) {
+        lifecycle::install_shutdown_handler()?;
+    }
     let wineserver = match &resolved_runner {
         runner::ResolvedRunner::Wine(wine) => Some(wine.wineserver()?),
         runner::ResolvedRunner::Proton(_) => None,
@@ -647,16 +650,6 @@ fn runtime_command(program: &OsStr, prefix: &Path, proton: &Path) -> Command {
 
 pub fn exit_code(mut command: Command) -> Result<i32> {
     managed_status(&mut command).map(status_code)
-}
-
-pub fn exit_code_for_runtime(mut command: Command, runtime: Runtime) -> Result<i32> {
-    command
-        .status()
-        .map(status_code)
-        .with_context(|| match runtime {
-            Runtime::Umu => "Starting the managed UMU launcher",
-            Runtime::Wine => "Starting Wine",
-        })
 }
 
 fn managed_status(command: &mut Command) -> Result<ExitStatus> {

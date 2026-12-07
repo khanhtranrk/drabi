@@ -122,7 +122,7 @@ fi
 fn launch_waiting_wine_game(sandbox: &Sandbox) -> std::process::Child {
     let waiting = sandbox.path("wineserver-waiting");
     let client_done = sandbox.path("client-done");
-    let mut child = sandbox.command(&["run", "demo"]).spawn().unwrap();
+    let child = sandbox.command(&["run", "demo"]).spawn().unwrap();
     if !wait_for_file(&waiting, Duration::from_secs(3)) {
         fs::write(&client_done, "").unwrap();
         let output = child.wait_with_output().unwrap();
@@ -359,6 +359,96 @@ fn managed_wine_signal_waits_for_runtime() {
     assert!(hook_delayed, "post_exit ran before the Wine server ended");
     assert!(!operation.status.success());
     assert!(String::from_utf8_lossy(&operation.stderr).contains("already in use"));
+    assert_eq!(
+        fs::read_to_string(sandbox.path("hook-done")).unwrap(),
+        "143"
+    );
+}
+
+#[test]
+fn managed_wine_signal_during_pre_launch_keeps_prefix_lease() {
+    let sandbox = Sandbox::new();
+    let prefix = sandbox.path("prefix");
+    prepare_waiting_wine_game(&sandbox, &prefix);
+
+    let pre_launch = sandbox.path("pre-launch");
+    executable(
+        &pre_launch,
+        "#!/bin/sh\nprintf started > \"$HOME/pre-started\"\nwhile [ ! -e \"$HOME/pre-continue\" ]; do /bin/sleep 0.01; done\n",
+    );
+    let post_exit = sandbox.path("post-exit");
+    executable(
+        &post_exit,
+        "#!/bin/sh\nprintf '%s' \"$DRABI_EXIT_CODE\" > \"$HOME/hook-done\"\n",
+    );
+    let game = sandbox.path("config/drabi/games/demo.toml");
+    let mut configuration = fs::read_to_string(&game).unwrap();
+    configuration.push_str(&format!(
+        "\n[lifecycle]\npre_launch = [{:?}]\npost_exit = [{:?}]\n",
+        pre_launch.to_str().unwrap(),
+        post_exit.to_str().unwrap()
+    ));
+    fs::write(game, configuration).unwrap();
+
+    let mut child = sandbox
+        .command(&["run", "demo"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(wait_for_file(
+        &sandbox.path("pre-started"),
+        Duration::from_secs(3)
+    ));
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    thread::sleep(Duration::from_millis(50));
+    let survived_signal = child.try_wait().unwrap().is_none();
+    let hook_delayed = !sandbox.path("hook-done").exists();
+
+    let mut operation = sandbox
+        .command(&[
+            "prefix",
+            "winecfg",
+            prefix.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            "selected",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let operation_returned_while_hook_blocked = operation.try_wait().unwrap().is_some();
+
+    fs::write(sandbox.path("pre-continue"), "").unwrap();
+    let server_wait_started =
+        wait_for_file(&sandbox.path("wineserver-waiting"), Duration::from_secs(3));
+    fs::write(sandbox.path("client-done"), "").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let operation = operation.wait_with_output().unwrap();
+
+    assert!(survived_signal, "Drabi exited during the pre_launch hook");
+    assert!(hook_delayed, "post_exit ran while pre_launch was blocked");
+    assert!(
+        operation_returned_while_hook_blocked,
+        "a conflicting prefix operation did not fail fast"
+    );
+    assert!(
+        server_wait_started,
+        "Drabi did not wait for wineserver after the hook completed"
+    );
+    assert_eq!(output.status.code(), Some(143));
+    assert!(
+        !operation.status.success()
+            && String::from_utf8_lossy(&operation.stderr).contains("already in use"),
+        "{}",
+        String::from_utf8_lossy(&operation.stderr)
+    );
     assert_eq!(
         fs::read_to_string(sandbox.path("hook-done")).unwrap(),
         "143"
@@ -2481,7 +2571,7 @@ fi
             "other",
         ])
     };
-    let mut install = sandbox
+    let install = sandbox
         .command(&[
             "game",
             "install",
@@ -2507,7 +2597,7 @@ fi
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let mut config_lock = std::fs::File::options()
+    let config_lock = std::fs::File::options()
         .create(true)
         .read(true)
         .write(true)
@@ -2561,7 +2651,7 @@ fi
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let mut config_lock = std::fs::File::options()
+    let config_lock = std::fs::File::options()
         .create(true)
         .read(true)
         .write(true)

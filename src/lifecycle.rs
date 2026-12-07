@@ -229,7 +229,7 @@ pub fn wait_wine(
     interrupted: impl Fn() -> Option<i32>,
 ) -> Result<i32> {
     install_shutdown_handler()?;
-    run_wineserver(&command, wineserver, "-p")
+    run_wineserver(command, wineserver, "-p")
         .context("Starting the selected Wine server persistently")?;
 
     let interrupted_before_start = interrupted().or_else(shutdown_code);
@@ -249,12 +249,12 @@ pub fn wait_wine(
     };
 
     loop {
-        if let Err(error) = run_wineserver(&command, wineserver, "-p0") {
+        if let Err(error) = run_wineserver(command, wineserver, "-p0") {
             eprintln!("warning: could not reset Wine server persistence: {error:#}");
             thread::sleep(Duration::from_secs(1));
             continue;
         }
-        match run_wineserver(&command, wineserver, "-w") {
+        match run_wineserver(command, wineserver, "-w") {
             Ok(()) => break,
             Err(error) => {
                 eprintln!("warning: could not confirm Wine server shutdown: {error:#}");
