@@ -228,6 +228,7 @@ pub fn wait_wine(
     on_start: impl FnOnce(),
     interrupted: impl Fn() -> Option<i32>,
 ) -> Result<i32> {
+    command.env("WINESERVER", wineserver);
     install_shutdown_handler()?;
     run_wineserver(command, wineserver, "-p")
         .context("Starting the selected Wine server persistently")?;

@@ -190,6 +190,73 @@ fn wineserver_is_resolved_from_the_selected_runner() {
     assert!(!sandbox.path("decoy-server").exists());
 }
 
+fn prepare_wineserver_environment_game(sandbox: &Sandbox, prefix: &Path) -> PathBuf {
+    let selected = sandbox.path("selected");
+    let wine = selected.join("wine");
+    let wineserver = selected.join("wineserver");
+    executable(
+        &wine,
+        "#!/bin/sh\nprintf '%s' \"$WINESERVER\" > \"$HOME/launcher-wineserver\"\nexit 0\n",
+    );
+    executable(&wineserver, "#!/bin/sh\nexit 0\n");
+    register_wine_game(sandbox, &wine, prefix);
+    wineserver
+}
+
+#[test]
+fn managed_wine_uses_selected_wineserver_over_inherited_environment() {
+    let sandbox = Sandbox::new();
+    let expected = prepare_wineserver_environment_game(&sandbox, &sandbox.path("prefix"));
+    let inherited = sandbox.path("inherited-wineserver");
+
+    let output = sandbox
+        .command(&["run", "demo"])
+        .env("WINESERVER", inherited)
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.path("launcher-wineserver")).unwrap(),
+        expected.to_str().unwrap()
+    );
+}
+
+#[test]
+fn managed_wine_uses_selected_wineserver_over_game_environment() {
+    let sandbox = Sandbox::new();
+    let expected = prepare_wineserver_environment_game(&sandbox, &sandbox.path("prefix"));
+    let configured = sandbox.path("game-configured-wineserver");
+    let game = sandbox.path("config/drabi/games/demo.toml");
+    let configuration = fs::read_to_string(&game).unwrap();
+    let environment = format!(
+        "[environment]\nWINESERVER = {:?}\n",
+        configured.to_str().unwrap()
+    );
+    assert!(configuration.contains("[environment]\n"));
+    fs::write(
+        game,
+        configuration.replacen("[environment]\n", &environment, 1),
+    )
+    .unwrap();
+
+    let output = sandbox.drabi(&["run", "demo"]);
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.path("launcher-wineserver")).unwrap(),
+        expected.to_str().unwrap()
+    );
+}
+
 #[test]
 fn managed_wine_waits_for_server_after_launcher_exits() {
     let sandbox = Sandbox::new();
