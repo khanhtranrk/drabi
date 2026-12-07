@@ -60,9 +60,9 @@
     "semantic_hash": ""
   },
   "src/lifecycle.rs": {
-    "mtime": 1796636235.2123227,
-    "seen": 1796636307.0085566,
-    "ast_hash": "52dccecc11d2daa5daca9f2a1ccc7cc7",
+    "mtime": 1796638067.6858637,
+    "seen": 1796638142.5233335,
+    "ast_hash": "39f6602ca9024061b4a38dc79a01084a",
     "semantic_hash": ""
   },
   "src/main.rs": {
@@ -120,9 +120,9 @@
     "semantic_hash": ""
   },
   "tests/cli.rs": {
-    "mtime": 1796636618.816888,
-    "seen": 1796636662.270751,
-    "ast_hash": "9a0698b04fac761a9ffa639351bea49d",
+    "mtime": 1796638093.765264,
+    "seen": 1796638142.5233865,
+    "ast_hash": "ac9df50941b1fde47168a548d6285423",
     "semantic_hash": ""
   },
   "tests/distribution.py": {
@@ -156,9 +156,9 @@
     "semantic_hash": ""
   },
   "docs/context.md": {
-    "mtime": 1796636375.2955725,
-    "seen": 1796636662.270775,
-    "ast_hash": "6080d41c1575d93cc34886d52001a958",
+    "mtime": 1796638156.2038102,
+    "seen": 1796638187.2531447,
+    "ast_hash": "e4bda0d0ebb74a3c7fc24ed3e5a5e8d7",
     "semantic_hash": ""
   },
   "docs/decisions/0001-delegate-runtime-to-umu.md": {
@@ -174,9 +174,9 @@
     "semantic_hash": ""
   },
   "docs/decisions/0003-wait-for-managed-wine-lifecycle.md": {
-    "mtime": 1796636170.1936116,
-    "seen": 1796636307.0085986,
-    "ast_hash": "e4a73962d6ac56980c64274767317398",
+    "mtime": 1796638156.2058103,
+    "seen": 1796638187.2531588,
+    "ast_hash": "b3fbc3f1dc428fff77983926f3d566a9",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-12-06-wine-runtime-support.md": {
@@ -192,15 +192,15 @@
     "semantic_hash": ""
   },
   "docs/superpowers/specs/2026-12-07-wine-managed-lifecycle-design.md": {
-    "mtime": 1796636759.424189,
-    "seen": 1796636764.225282,
-    "ast_hash": "41e1dcaf742b82b1fc7a6d985291f1d3",
+    "mtime": 1796638156.21381,
+    "seen": 1796638187.2531722,
+    "ast_hash": "e52558ab9bcc537b29903f094f364ee4",
     "semantic_hash": ""
   },
   "docs/user-guide.md": {
-    "mtime": 1796636375.2945726,
-    "seen": 1796636662.2708046,
-    "ast_hash": "54f1c34afb6236890f7858b871059dfd",
+    "mtime": 1796638156.2008104,
+    "seen": 1796638187.253176,
+    "ast_hash": "5ca763eb354b05c24833ad33e843b93d",
     "semantic_hash": ""
   }
 }

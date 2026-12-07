@@ -136,19 +136,19 @@ cleanup aligned with the actual Windows runtime.
 - CLI fixtures verify that a launcher can exit before its Wine client, server
   shutdown ends the managed wait, control failures retry, signals do not end
   monitoring early, and prefix/runner ownership spans lifecycle cleanup.
-- Additional CLI coverage verifies exact-runner helper selection, prefix path
-  aliases and conflicts, spawn failure cleanup, and install/uninstall lease
-  reuse.
+- Additional CLI coverage verifies exact-runner helper selection, rejection of
+  inherited and game-configured `WINESERVER` overrides, prefix path aliases
+  and conflicts, spawn failure cleanup, and install/uninstall lease reuse.
 - Updated the user guide, project context, and ADR 0003 to describe server
   waiting, Drabi-only prefix ownership, external-process limitations, and the
   unchanged UMU/Proton lifecycle.
-- `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` passed (51 tests).
-- `graphify update .` rebuilt the code graph (713 nodes, 1,858 edges, 38
+- `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` passed (53 tests).
+- `graphify update .` rebuilt the code graph (716 nodes, 1,873 edges, 39
   communities). Its update command does not semantically index Markdown.
 
 ## Implementation notes
 
-- `WineRunner::wineserver` resolves the helper only within the selected Wine installation. A missing helper is an error; Drabi does not fall back to another runner on `PATH`.
+- `WineRunner::wineserver` resolves the helper only within the selected Wine installation. `wait_wine` pins `WINESERVER` on the launch command to that path, overriding inherited or game-configured values. A missing helper is an error; Drabi does not fall back to another runner on `PATH`.
 - Managed Wine waits use `-p` before launch, then `-p0` and `-w` after launcher exit. A failed reset or wait is reported and retried; the session does not claim the runtime ended while its state is unknown.
 - Prefix leases are exclusive, fail-fast OS file locks keyed by normalized prefix identity. Managed launches and mutating prefix workflows share the lease, including install/uninstall and nested prefix creation.
 - A managed Wine session keeps its prefix, runner, and applicable compositor-session ownership through confirmed server shutdown, playtime recording, and `post_exit`. A shutdown signal does not interrupt the wineserver monitor.

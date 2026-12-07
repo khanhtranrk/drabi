@@ -12,7 +12,7 @@ Drabi needs to preserve prefix integrity across its managed launches and mutatin
 
 ## Decision
 
-For managed Wine work, resolve `wineserver` from the selected Wine runner. Start it persistently with `-p` before launching Wine; after the launcher exits, reset persistence with `-p0` and wait for server shutdown with `-w`. If reset or wait cannot confirm shutdown, report the failure and retry while retaining ownership. Do not use `wineserver -k` for normal cleanup.
+For managed Wine work, resolve `wineserver` from the selected Wine runner and set `WINESERVER` on the launch command to that exact executable, overriding inherited and game-configured values. Start it persistently with `-p` before launching Wine; after the launcher exits, reset persistence with `-p0` and wait for server shutdown with `-w`. If reset or wait cannot confirm shutdown, report the failure and retry while retaining ownership. Do not use `wineserver -k` for normal cleanup.
 
 Use an exclusive per-prefix Drabi lease for managed launches and prefix-mutating operations. Hold it through runtime shutdown and managed cleanup, and pass an existing lease through nested install/uninstall workflows. A conflicting Drabi operation fails rather than sharing the prefix concurrently. UMU/Proton continues to wait on its existing launcher process.
 
