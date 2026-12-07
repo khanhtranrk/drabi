@@ -16,6 +16,14 @@ pub struct PrefixLease {
     _lock: File,
 }
 
+impl PrefixLease {
+    pub fn try_clone_file(&self) -> Result<File> {
+        self._lock
+            .try_clone()
+            .context("Duplicating the Wine prefix lease")
+    }
+}
+
 pub fn lease(paths: &Paths, prefix: &Path) -> Result<PrefixLease> {
     let identity = prefix_identity(paths, prefix)?;
     let mut hash = Sha256::new();
@@ -59,6 +67,20 @@ fn prefix_identity(paths: &Paths, prefix: &Path) -> Result<PathBuf> {
                 return Ok(identity);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match fs::symlink_metadata(&candidate) {
+                    Ok(metadata) if metadata.file_type().is_symlink() => {
+                        bail!(
+                            "Wine prefix path traverses dangling symlink {}",
+                            candidate.display()
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("Inspecting {}", candidate.display()));
+                    }
+                }
                 let component = candidate
                     .components()
                     .next_back()
@@ -310,6 +332,38 @@ mod tests {
 
         let _owner = lease(&paths, &requested).unwrap();
         assert!(lease(&paths, &normalized).is_err());
+    }
+
+    #[test]
+    fn prefix_lease_remains_stable_after_creation() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let paths = paths(sandbox.path());
+        let prefix = sandbox.path().join("prefix");
+
+        let _owner = lease(&paths, &prefix).unwrap();
+        fs::create_dir(&prefix).unwrap();
+
+        assert!(lease(&paths, &prefix).is_err());
+    }
+
+    #[test]
+    fn prefix_lease_rejects_dangling_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let sandbox = tempfile::tempdir().unwrap();
+        let paths = paths(sandbox.path());
+        let target = sandbox.path().join("missing-target");
+        let prefix = sandbox.path().join("prefix-link");
+        symlink(&target, &prefix).unwrap();
+
+        let error = match lease(&paths, &prefix) {
+            Ok(_) => panic!("accepted a dangling prefix symlink"),
+            Err(error) => error,
+        };
+        assert!(
+            format!("{error:#}").contains("dangling symlink"),
+            "{error:#}"
+        );
     }
 
     #[test]
