@@ -60,9 +60,9 @@
     "semantic_hash": ""
   },
   "src/lifecycle.rs": {
-    "mtime": 1796646213.9302914,
-    "seen": 1796646276.5000029,
-    "ast_hash": "8bbdf78c5eb429ffeeaffde422f09183",
+    "mtime": 1796653698.015296,
+    "seen": 1796653841.1816828,
+    "ast_hash": "49fcc6b5a765e9a85d35aa998efbe1d4",
     "semantic_hash": ""
   },
   "src/main.rs": {
@@ -120,9 +120,9 @@
     "semantic_hash": ""
   },
   "tests/cli.rs": {
-    "mtime": 1796646213.9412913,
-    "seen": 1796646276.500056,
-    "ast_hash": "584b36eac7677275cded951b2a996777",
+    "mtime": 1796653722.329977,
+    "seen": 1796653841.1816967,
+    "ast_hash": "595cbc39fc1fa6c69a1ab8642164ea1b",
     "semantic_hash": ""
   },
   "tests/distribution.py": {
@@ -156,9 +156,9 @@
     "semantic_hash": ""
   },
   "docs/context.md": {
-    "mtime": 1796645491.0241537,
-    "seen": 1796645574.450793,
-    "ast_hash": "b2955dc4c0f764f901c9385da7163ea4",
+    "mtime": 1796653820.3406944,
+    "seen": 1796653841.181705,
+    "ast_hash": "1cbc9cff6ec071da34c384f8619c8002",
     "semantic_hash": ""
   },
   "docs/decisions/0001-delegate-runtime-to-umu.md": {
@@ -174,9 +174,9 @@
     "semantic_hash": ""
   },
   "docs/decisions/0003-wait-for-managed-wine-lifecycle.md": {
-    "mtime": 1796645498.311084,
-    "seen": 1796645574.4508057,
-    "ast_hash": "ad1030105a927776c3d4257937538ad6",
+    "mtime": 1796653834.3675113,
+    "seen": 1796653841.1817093,
+    "ast_hash": "527f6a5cd5df00d9072704636e7a3c60",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-12-06-wine-runtime-support.md": {
@@ -198,9 +198,9 @@
     "semantic_hash": ""
   },
   "docs/user-guide.md": {
-    "mtime": 1796645485.419207,
-    "seen": 1796645574.4508393,
-    "ast_hash": "78a5d390ebf4742376dad27a60a0dd4f",
+    "mtime": 1796653820.3396945,
+    "seen": 1796653841.181724,
+    "ast_hash": "b18186ba406131f852b7626619d95bdc",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-12-07-wine-lifecycle-hardening.md": {
@@ -225,6 +225,18 @@
     "mtime": 1796643238.3449583,
     "seen": 1796645574.4508357,
     "ast_hash": "a58f8b3bc7014cdc5ff2e839a6a86475",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-12-07-wine-worker-handshake-and-recovery.md": {
+    "mtime": 1796653776.5872664,
+    "seen": 1796653841.1817157,
+    "ast_hash": "2a7885789b35079d0d3fbc595b300779",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-12-07-wine-worker-handshake-and-recovery-design.md": {
+    "mtime": 1796653049.4039779,
+    "seen": 1796653841.1817229,
+    "ast_hash": "a5c60605723f61c6c6832c158cc454ee",
     "semantic_hash": ""
   }
 }
