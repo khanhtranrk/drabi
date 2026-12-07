@@ -45,7 +45,7 @@ impl PrefixIdentity {
                 && self
                     .filesystem
                     .get()
-                    .map_or(true, |expected| current.filesystem.get() == Some(expected)),
+                    .is_none_or(|expected| current.filesystem.get() == Some(expected)),
             "Wine prefix identity changed for {}",
             self.path.display()
         );
