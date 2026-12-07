@@ -335,7 +335,7 @@ pub fn run_wine_managed(
             && let Some(code) = interrupted().or_else(shutdown_code)
         {
             let signal = code.saturating_sub(128) as libc::c_int;
-            signal_process_group(child.id(), signal)
+            signal_process(child.id(), signal)
                 .context("Forwarding shutdown signal to the managed Wine worker")?;
             forwarded = Some(code);
         }
@@ -551,6 +551,16 @@ fn signal_process_group(pid: u32, signal: libc::c_int) -> Result<()> {
         let error = std::io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::ESRCH) {
             return Err(error).context("Sending signal to Wine launcher process group");
+        }
+    }
+    Ok(())
+}
+
+fn signal_process(pid: u32, signal: libc::c_int) -> Result<()> {
+    if unsafe { libc::kill(pid as libc::pid_t, signal) } == -1 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error).context("Sending signal to Wine worker");
         }
     }
     Ok(())
