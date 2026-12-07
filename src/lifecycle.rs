@@ -6,6 +6,7 @@ use std::{
     fs::{self, File},
     os::fd::AsRawFd,
     os::unix::process::CommandExt,
+    path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     sync::atomic::{AtomicI32, Ordering},
     thread,
@@ -136,13 +137,35 @@ pub fn forget_recent(paths: &Paths, id: &str) {
     }
 }
 
-pub fn detach(paths: &Paths, mut command: Command, lease: Option<File>) -> Result<i32> {
-    let lease_fd = lease.as_ref().map(AsRawFd::as_raw_fd);
-    if let Some(fd) = lease_fd {
+pub enum DetachedWaiter {
+    Launcher,
+    Wine(PathBuf),
+}
+
+pub fn detach(
+    paths: &Paths,
+    mut command: Command,
+    leases: Vec<File>,
+    waiter: DetachedWaiter,
+) -> Result<i32> {
+    let lease_fds = leases.iter().map(AsRawFd::as_raw_fd).collect::<Vec<_>>();
+    if !lease_fds.is_empty() || matches!(&waiter, DetachedWaiter::Wine(_)) {
         let mut supervisor = Command::new(std::env::current_exe()?);
+        match &waiter {
+            DetachedWaiter::Launcher => {
+                supervisor.arg("__wait-runner");
+            }
+            DetachedWaiter::Wine(wineserver) => {
+                supervisor
+                    .arg("__wait-wine")
+                    .arg("--wineserver")
+                    .arg(wineserver);
+            }
+        }
+        for fd in &lease_fds {
+            supervisor.arg("--lease-fd").arg(fd.to_string());
+        }
         supervisor
-            .arg("__wait-runner")
-            .arg(fd.to_string())
             .arg("--")
             .arg(command.get_program())
             .args(command.get_args());
@@ -178,10 +201,10 @@ pub fn detach(paths: &Paths, mut command: Command, lease: Option<File>) -> Resul
             if libc::setsid() == -1 {
                 return Err(std::io::Error::last_os_error());
             }
-            if let Some(fd) = lease_fd
-                && libc::fcntl(fd, libc::F_SETFD, 0) == -1
-            {
-                return Err(std::io::Error::last_os_error());
+            for fd in &lease_fds {
+                if libc::fcntl(*fd, libc::F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
             }
             Ok(())
         });
@@ -199,14 +222,21 @@ pub fn detach(paths: &Paths, mut command: Command, lease: Option<File>) -> Resul
     }
 }
 
-pub fn wait_runner(fd: i32, argv: &[OsString]) -> Result<i32> {
+fn protect_lease_fds(fds: &[i32]) -> Result<()> {
+    for fd in fds {
+        if unsafe { libc::fcntl(*fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+            return Err(std::io::Error::last_os_error())
+                .context("Protecting an inherited lifecycle lease");
+        }
+    }
+    Ok(())
+}
+
+pub fn wait_runner(fds: &[i32], argv: &[OsString]) -> Result<i32> {
     install_shutdown_handler()?;
     let (program, args) = argv.split_first().context("Missing program")?;
     // The supervisor keeps the inherited lease while waiting. The game gets no descriptor.
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
-        return Err(std::io::Error::last_os_error())
-            .context("Protecting the inherited runner lease");
-    }
+    protect_lease_fds(fds)?;
     let mut command = Command::new(program);
     command.args(args);
     let status = command
@@ -220,6 +250,14 @@ pub fn wait_runner(fd: i32, argv: &[OsString]) -> Result<i32> {
         .code()
         .context("Detached launch ended without an exit code or signal")?;
     Ok(shutdown_code().unwrap_or(code))
+}
+
+pub fn wait_wine_detached(fds: &[i32], wineserver: &Path, argv: &[OsString]) -> Result<i32> {
+    let (program, args) = argv.split_first().context("Missing program")?;
+    protect_lease_fds(fds)?;
+    let mut command = Command::new(program);
+    command.args(args);
+    wait_wine(&mut command, wineserver, || {}, shutdown_code)
 }
 
 pub fn wait_wine(

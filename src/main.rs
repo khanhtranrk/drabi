@@ -72,7 +72,17 @@ enum Action {
     Update,
     #[command(name = "__wait-runner", hide = true)]
     WaitRunner {
-        fd: i32,
+        #[arg(long = "lease-fd", required = true)]
+        fds: Vec<i32>,
+        #[arg(required = true, last = true)]
+        argv: Vec<std::ffi::OsString>,
+    },
+    #[command(name = "__wait-wine", hide = true)]
+    WaitWine {
+        #[arg(long = "lease-fd", required = true)]
+        fds: Vec<i32>,
+        #[arg(long)]
+        wineserver: PathBuf,
         #[arg(required = true, last = true)]
         argv: Vec<std::ffi::OsString>,
     },
@@ -324,8 +334,16 @@ fn execute(action: Action) -> Result<i32> {
         println!("drabi {}", env!("CARGO_PKG_VERSION"));
         return Ok(0);
     }
-    if let Action::WaitRunner { fd, argv } = action {
-        return lifecycle::wait_runner(fd, &argv);
+    if let Action::WaitRunner { fds, argv } = action {
+        return lifecycle::wait_runner(&fds, &argv);
+    }
+    if let Action::WaitWine {
+        fds,
+        wineserver,
+        argv,
+    } = action
+    {
+        return lifecycle::wait_wine_detached(&fds, &wineserver, &argv);
     }
     if let Action::Completions { shell } = action {
         clap_complete::generate(shell, &mut Cli::command(), "drabi", &mut io::stdout());
@@ -485,7 +503,10 @@ fn execute(action: Action) -> Result<i32> {
         },
         Action::Doctor => return doctor(&paths),
         Action::Update => println!("{}", runtime::update(&paths)?.display()),
-        Action::Version | Action::WaitRunner { .. } | Action::Completions { .. } => unreachable!(),
+        Action::Version
+        | Action::WaitRunner { .. }
+        | Action::WaitWine { .. }
+        | Action::Completions { .. } => unreachable!(),
     }
     Ok(0)
 }

@@ -339,6 +339,114 @@ fi
 }
 
 #[test]
+fn detached_wine_holds_prefix_and_runner_leases_until_server_exit() {
+    let sandbox = Sandbox::new();
+    let runner_name = "wine-detached";
+    let runner = sandbox.path("data/drabi/runners/wine/wine-detached");
+    let wine = runner.join("bin/wine");
+    let wineserver = runner.join("bin/wineserver");
+    executable(&wine, "#!/bin/sh\n: > \"$HOME/launcher-exited\"\nexit 0\n");
+    executable(
+        &wineserver,
+        r#"#!/bin/sh
+printf '%s\n' "$1" >> "$HOME/server-events"
+if [ "$1" = "-w" ] && [ ! -e "$HOME/client-done" ]; then
+    : > "$HOME/server-waiting"
+    while [ ! -e "$HOME/client-done" ]; do /bin/sleep 0.01; done
+fi
+if [ "$1" = "-w" ]; then : > "$HOME/server-finished"; fi
+"#,
+    );
+    fs::write(runner.join(".drabi-managed"), runner_name).unwrap();
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    let prefix = sandbox.path("prefix");
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+
+    let output = sandbox
+        .command(&[
+            "run",
+            exe.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            runner_name,
+            "--prefix",
+            prefix.to_str().unwrap(),
+            "--detached",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Started PID"));
+    if !wait_for_file(&sandbox.path("server-waiting"), Duration::from_secs(3)) {
+        fs::write(sandbox.path("client-done"), "").unwrap();
+        panic!(
+            "detached Wine worker did not reach wineserver -w: {}",
+            fs::read_to_string(sandbox.path("server-events")).unwrap_or_default()
+        );
+    }
+
+    let prefix_operation = sandbox.drabi(&[
+        "prefix",
+        "winecfg",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        runner_name,
+    ]);
+    let runner_removal = sandbox.drabi(&["wine", "remove", runner_name]);
+    assert!(
+        !prefix_operation.status.success()
+            && String::from_utf8_lossy(&prefix_operation.stderr).contains("already in use"),
+        "{}",
+        String::from_utf8_lossy(&prefix_operation.stderr)
+    );
+    assert!(
+        !runner_removal.status.success()
+            && String::from_utf8_lossy(&runner_removal.stderr).contains("currently in use"),
+        "{}",
+        String::from_utf8_lossy(&runner_removal.stderr)
+    );
+
+    fs::write(sandbox.path("client-done"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let operation = sandbox.drabi(&[
+            "prefix",
+            "winecfg",
+            prefix.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            runner_name,
+        ]);
+        if operation.status.success() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "detached Wine worker retained the prefix lease after server shutdown: {}",
+            String::from_utf8_lossy(&operation.stderr)
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let removed = sandbox.drabi(&["wine", "remove", runner_name]);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+}
+
+#[test]
 fn wine_prefix_operations_fail_while_managed_session_owns_prefix() {
     let sandbox = Sandbox::new();
     let prefix = sandbox.path("prefix");
