@@ -127,7 +127,21 @@ pub fn run(paths: &Paths, target: &str, options: Options) -> Result<i32> {
     } else {
         None
     };
-    run_target(paths, target, game, options, || None)
+    run_target(paths, target, game, options, || None, None)
+}
+
+pub fn run_with_prefix_lease(
+    paths: &Paths,
+    target: &str,
+    options: Options,
+    lease: &crate::prefixes::PrefixLease,
+) -> Result<i32> {
+    let game = if !target.contains('/') && paths.game_path(target).is_ok_and(|path| path.exists()) {
+        Some(paths.load_game(target)?)
+    } else {
+        None
+    };
+    run_target(paths, target, game, options, || None, Some(lease))
 }
 
 pub fn run_registered(
@@ -137,7 +151,7 @@ pub fn run_registered(
     interruption: impl Fn() -> Option<i32>,
 ) -> Result<i32> {
     let id = game.game.id.clone();
-    run_target(paths, &id, Some(game), options, interruption)
+    run_target(paths, &id, Some(game), options, interruption, None)
 }
 
 fn run_target(
@@ -146,6 +160,7 @@ fn run_target(
     game: Option<GameFile>,
     options: Options,
     interruption: impl Fn() -> Option<i32>,
+    held_prefix_lease: Option<&crate::prefixes::PrefixLease>,
 ) -> Result<i32> {
     let target_path = Path::new(target);
     let game_exe = game.as_ref().map(|file| file.game.exe.as_path());
@@ -343,6 +358,11 @@ fn run_target(
         }
         return Ok(code);
     }
+    let _prefix_lease = if held_prefix_lease.is_none() {
+        Some(crate::prefixes::lease(paths, &prefix)?)
+    } else {
+        None
+    };
     let wineserver = match &resolved_runner {
         runner::ResolvedRunner::Wine(wine) => Some(wine.wineserver()?),
         runner::ResolvedRunner::Proton(_) => None,
@@ -474,6 +494,27 @@ pub fn create_prefix_with_runtime(
     selection: Option<&str>,
 ) -> Result<i32> {
     let prefix = prefix_path(paths, prefix)?;
+    let _prefix_lease = crate::prefixes::lease(paths, &prefix)?;
+    create_prefix_at(paths, prefix, runtime, selection)
+}
+
+pub fn create_prefix_with_runtime_and_lease(
+    paths: &Paths,
+    prefix: Option<&Path>,
+    runtime: Runtime,
+    selection: Option<&str>,
+    _lease: &crate::prefixes::PrefixLease,
+) -> Result<i32> {
+    let prefix = prefix_path(paths, prefix)?;
+    create_prefix_at(paths, prefix, runtime, selection)
+}
+
+fn create_prefix_at(
+    paths: &Paths,
+    prefix: PathBuf,
+    runtime: Runtime,
+    selection: Option<&str>,
+) -> Result<i32> {
     check_creatable_prefix(&prefix)?;
     let resolved = runner::resolve_runtime(paths, runtime, selection)?;
     let umu = match &resolved {
@@ -519,7 +560,8 @@ pub fn create_prefix_with_runtime(
                 .context("No wineboot helper found for the selected Wine runner")?;
             let mut command = wine_runtime_command(wineboot.as_os_str(), &prefix);
             command.arg("--init");
-            let code = exit_code_for_runtime(command, Runtime::Wine)?;
+            let wineserver = wine.wineserver()?;
+            let code = lifecycle::wait_wine(&mut command, &wineserver, || {}, || None)?;
             if code != 0 {
                 anyhow::bail!(
                     "wineboot exited with code {code} without initializing {}. Inspect the partial directory or choose a new empty path",

@@ -98,6 +98,38 @@ fn wait_for_file(path: &Path, timeout: Duration) -> bool {
     path.exists()
 }
 
+fn start_waiting_wine_game(sandbox: &Sandbox, prefix: &Path) -> std::process::Child {
+    let selected = sandbox.path("selected");
+    let waiting = sandbox.path("wineserver-waiting");
+    let client_done = sandbox.path("client-done");
+    executable(&selected.join("wine"), "#!/bin/sh\nexit 0\n");
+    executable(
+        &selected.join("wineserver"),
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = "-w" ] && [ ! -e "$HOME/wineserver-waiting" ]; then
+    : > {waiting:?}
+    while [ ! -e {client_done:?} ]; do /bin/sleep 0.01; done
+fi
+"#,
+            waiting = waiting,
+            client_done = client_done
+        ),
+    );
+    register_wine_game(sandbox, &selected.join("wine"), prefix);
+
+    let mut child = sandbox.command(&["run", "demo"]).spawn().unwrap();
+    if !wait_for_file(&waiting, Duration::from_secs(3)) {
+        fs::write(&client_done, "").unwrap();
+        let output = child.wait_with_output().unwrap();
+        panic!(
+            "Wine lifecycle did not reach wineserver -w: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    child
+}
+
 #[test]
 fn wineserver_is_resolved_from_the_selected_runner() {
     let sandbox = Sandbox::new();
@@ -211,6 +243,62 @@ fi
             prefix.display(),
             prefix.display()
         )
+    );
+}
+
+#[test]
+fn wine_prefix_operations_fail_while_managed_session_owns_prefix() {
+    let sandbox = Sandbox::new();
+    let prefix = sandbox.path("prefix");
+    let child = start_waiting_wine_game(&sandbox, &prefix);
+
+    let operation = sandbox.drabi(&[
+        "prefix",
+        "winecfg",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+
+    fs::write(sandbox.path("client-done"), "").unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+    assert!(!operation.status.success());
+    assert!(
+        String::from_utf8_lossy(&operation.stderr).contains("already in use"),
+        "{}",
+        String::from_utf8_lossy(&operation.stderr)
+    );
+}
+
+#[test]
+fn wine_prefix_alias_conflicts_with_active_session() {
+    use std::os::unix::fs::symlink;
+
+    let sandbox = Sandbox::new();
+    let prefix = sandbox.path("prefix");
+    let child = start_waiting_wine_game(&sandbox, &prefix);
+    let alias = sandbox.path("prefix-alias");
+    symlink(&prefix, &alias).unwrap();
+
+    let operation = sandbox.drabi(&[
+        "prefix",
+        "winecfg",
+        alias.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+
+    fs::write(sandbox.path("client-done"), "").unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+    assert!(!operation.status.success());
+    assert!(
+        String::from_utf8_lossy(&operation.stderr).contains("already in use"),
+        "{}",
+        String::from_utf8_lossy(&operation.stderr)
     );
 }
 
@@ -933,6 +1021,10 @@ fn manages_verified_kron4ek_wine_releases_and_guards_removal() {
         "{}",
         String::from_utf8_lossy(&install.stderr)
     );
+    executable(
+        &sandbox.path(&format!("data/drabi/runners/wine/{version}/bin/wineserver")),
+        "#!/bin/sh\nexit 0\n",
+    );
     let runner = sandbox.path(&format!("data/drabi/runners/wine/{version}"));
     assert!(runner.join("bin/wine").is_file());
     assert!(runner.join(".drabi-managed").is_file());
@@ -1052,6 +1144,10 @@ fn uses_host_winetricks_with_managed_wine_when_not_bundled() {
         install.status.success(),
         "{}",
         String::from_utf8_lossy(&install.stderr)
+    );
+    executable(
+        &sandbox.path(&format!("data/drabi/runners/wine/{version}/bin/wineserver")),
+        "#!/bin/sh\nexit 0\n",
     );
     executable(
         &tools.join("winetricks"),
@@ -1183,7 +1279,10 @@ fn prevents_removing_a_managed_wine_runner_during_launch() {
         &runner,
         "#!/bin/sh\n/bin/touch \"$HOME/runner-started\"\nwhile [ ! -e \"$HOME/release-runner\" ]; do /bin/sleep 0.02; done\n",
     );
-    executable(&runner.with_file_name("wineserver"), "#!/bin/sh\nexit 0\n");
+    executable(
+        &runner.with_file_name("wineserver"),
+        "#!/bin/sh\nif [ \"$1\" = \"-w\" ]; then /bin/touch \"$HOME/wineserver-waiting\"; while [ ! -e \"$HOME/release-wineserver\" ]; do /bin/sleep 0.02; done; fi\n",
+    );
     let exe = sandbox.path("Game.exe");
     fs::write(&exe, "").unwrap();
     let prefix = sandbox.path("prefix");
@@ -1212,6 +1311,19 @@ fn prevents_removing_a_managed_wine_runner_during_launch() {
     }
     assert!(ready.exists(), "Wine runner did not start");
 
+    fs::write(sandbox.path("release-runner"), "").unwrap();
+    if !wait_for_file(
+        &sandbox.path("wineserver-waiting"),
+        std::time::Duration::from_secs(5),
+    ) {
+        fs::write(sandbox.path("release-wineserver"), "").unwrap();
+        let output = launch.wait_with_output().unwrap();
+        panic!(
+            "Wine lifecycle did not reach wineserver -w: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     let removed = sandbox.drabi_with_path(&["wine", "remove", &version], &tools);
     assert!(
         !removed.status.success(),
@@ -1220,7 +1332,7 @@ fn prevents_removing_a_managed_wine_runner_during_launch() {
     assert!(String::from_utf8_lossy(&removed.stderr).contains("currently in use"));
     assert!(runner.is_file());
 
-    fs::write(sandbox.path("release-runner"), "").unwrap();
+    fs::write(sandbox.path("release-wineserver"), "").unwrap();
     assert!(launch.wait().unwrap().success());
 }
 
@@ -1983,6 +2095,7 @@ fn external_wine_uses_wineboot_from_host_path() {
             log
         ),
     );
+    executable(&system_bin.join("wineserver"), "#!/bin/sh\nexit 0\n");
     sandbox.ok(&["wine", "register", "system-wine", wine.to_str().unwrap()]);
 
     let prefix = sandbox.path("system-prefix");
