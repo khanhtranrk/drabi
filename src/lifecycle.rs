@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     fs::{self, File},
-    os::fd::AsRawFd,
+    io::{Read, Write},
+    os::fd::{AsRawFd, FromRawFd},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -139,7 +140,10 @@ pub fn forget_recent(paths: &Paths, id: &str) {
 
 pub enum DetachedWaiter {
     Launcher,
-    Wine(PathBuf),
+    Wine {
+        wineserver: PathBuf,
+        identity: crate::prefixes::PrefixIdentity,
+    },
 }
 
 pub fn detach(
@@ -149,17 +153,18 @@ pub fn detach(
     waiter: DetachedWaiter,
 ) -> Result<i32> {
     let lease_fds = leases.iter().map(AsRawFd::as_raw_fd).collect::<Vec<_>>();
-    if !lease_fds.is_empty() || matches!(&waiter, DetachedWaiter::Wine(_)) {
+    if !lease_fds.is_empty() || matches!(&waiter, DetachedWaiter::Wine { .. }) {
         let mut supervisor = Command::new(std::env::current_exe()?);
         match &waiter {
             DetachedWaiter::Launcher => {
                 supervisor.arg("__wait-runner");
             }
-            DetachedWaiter::Wine(wineserver) => {
-                supervisor
-                    .arg("__wait-wine")
-                    .arg("--wineserver")
-                    .arg(wineserver);
+            DetachedWaiter::Wine {
+                wineserver,
+                identity,
+            } => {
+                supervisor.arg("__wait-wine");
+                configure_wine_worker(&mut supervisor, wineserver, identity, None);
             }
         }
         for fd in &lease_fds {
@@ -232,6 +237,118 @@ fn protect_lease_fds(fds: &[i32]) -> Result<()> {
     Ok(())
 }
 
+fn configure_wine_worker(
+    worker: &mut Command,
+    wineserver: &Path,
+    identity: &crate::prefixes::PrefixIdentity,
+    game_id: Option<&str>,
+) {
+    worker
+        .arg("--wineserver")
+        .arg(wineserver)
+        .arg("--prefix-identity")
+        .arg(identity.path());
+    if let Some((device, inode)) = identity.filesystem() {
+        worker
+            .arg("--prefix-device")
+            .arg(device.to_string())
+            .arg("--prefix-inode")
+            .arg(inode.to_string());
+    }
+    if let Some(game_id) = game_id {
+        worker.arg("--game-id").arg(game_id);
+    }
+}
+
+pub fn run_wine_managed(
+    command: &Command,
+    wineserver: &Path,
+    identity: crate::prefixes::PrefixIdentity,
+    leases: Vec<File>,
+    game_id: Option<&str>,
+    interrupted: impl Fn() -> Option<i32>,
+) -> Result<i32> {
+    install_shutdown_handler()?;
+    let mut pipe = [-1; 2];
+    if unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) } == -1 {
+        return Err(std::io::Error::last_os_error()).context("Creating the Wine worker handshake");
+    }
+    let mut ready_reader = unsafe { File::from_raw_fd(pipe[0]) };
+    let ready_writer = unsafe { File::from_raw_fd(pipe[1]) };
+    let ready_fd = ready_writer.as_raw_fd();
+    let lease_fds = leases.iter().map(AsRawFd::as_raw_fd).collect::<Vec<_>>();
+    let mut worker = Command::new(std::env::current_exe()?);
+    worker.arg("__wait-wine");
+    configure_wine_worker(&mut worker, wineserver, &identity, game_id);
+    worker.arg("--ready-fd").arg(ready_fd.to_string());
+    for fd in &lease_fds {
+        worker.arg("--lease-fd").arg(fd.to_string());
+    }
+    worker
+        .arg("--")
+        .arg(command.get_program())
+        .args(command.get_args());
+    if let Some(directory) = command.get_current_dir() {
+        worker.current_dir(directory);
+    }
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => {
+                worker.env(key, value);
+            }
+            None => {
+                worker.env_remove(key);
+            }
+        }
+    }
+    worker.process_group(0);
+    unsafe {
+        worker.pre_exec(move || {
+            for fd in lease_fds.iter().copied().chain(std::iter::once(ready_fd)) {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let mut child = worker.spawn().context("Starting the managed Wine worker")?;
+    drop(ready_writer);
+    let mut ready = [0];
+    if let Err(error) = ready_reader.read_exact(&mut ready) {
+        let _ = child.wait();
+        return Err(error).context("Waiting for the managed Wine worker to initialize");
+    }
+
+    let mut forwarded = None;
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .context("Checking the managed Wine worker status")?
+        {
+            return Ok(interrupted()
+                .or_else(shutdown_code)
+                .unwrap_or_else(|| crate::launch::status_code(status)));
+        }
+        if forwarded.is_none()
+            && let Some(code) = interrupted().or_else(shutdown_code)
+        {
+            let signal = code.saturating_sub(128) as libc::c_int;
+            signal_process_group(child.id(), signal)
+                .context("Forwarding shutdown signal to the managed Wine worker")?;
+            forwarded = Some(code);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+pub fn notify_worker_ready(fd: i32) -> Result<()> {
+    let mut ready = unsafe { File::from_raw_fd(fd) };
+    ready
+        .write_all(&[1])
+        .context("Notifying the managed Wine worker parent")
+}
+
 pub fn wait_runner(fds: &[i32], argv: &[OsString]) -> Result<i32> {
     install_shutdown_handler()?;
     let (program, args) = argv.split_first().context("Missing program")?;
@@ -252,12 +369,18 @@ pub fn wait_runner(fds: &[i32], argv: &[OsString]) -> Result<i32> {
     Ok(shutdown_code().unwrap_or(code))
 }
 
-pub fn wait_wine_detached(fds: &[i32], wineserver: &Path, argv: &[OsString]) -> Result<i32> {
+pub fn wait_wine_detached(
+    fds: &[i32],
+    wineserver: &Path,
+    identity: crate::prefixes::PrefixIdentity,
+    argv: &[OsString],
+    on_start: impl FnOnce(),
+) -> Result<i32> {
     let (program, args) = argv.split_first().context("Missing program")?;
     protect_lease_fds(fds)?;
     let mut command = Command::new(program);
     command.args(args);
-    wait_wine(&mut command, wineserver, || {}, shutdown_code)
+    wait_wine_with_identity(&mut command, wineserver, &identity, on_start, shutdown_code)
 }
 
 pub fn wait_wine(
