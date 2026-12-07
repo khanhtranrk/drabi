@@ -141,6 +141,15 @@ pub fn run_with_prefix_lease(
     } else {
         None
     };
+    let prefix = prefix_path(
+        paths,
+        options.prefix.as_deref().or_else(|| {
+            game.as_ref()
+                .and_then(|file| file.prefix.as_ref())
+                .map(|prefix| prefix.path.as_path())
+        }),
+    )?;
+    lease.ensure_matches(paths, &prefix)?;
     run_target(paths, target, game, options, || None, Some(lease))
 }
 
@@ -221,6 +230,9 @@ fn run_target(
                 .map(|prefix| prefix.path.as_path())
         }),
     )?;
+    if let Some(lease) = held_prefix_lease {
+        lease.ensure_matches(paths, &prefix)?;
+    }
 
     let id = game.as_ref().map(|file| file.game.id.clone());
     let (mut performance, mut gamescope, lifecycle) =
@@ -351,25 +363,26 @@ fn run_target(
             crate::wine_releases::lease(paths, &wine.runner_path())?
         }
     };
-    let prefix_lease = if held_prefix_lease.is_none() {
-        Some(crate::prefixes::lease(paths, &prefix)?)
-    } else {
-        None
+    let prefix_lease = match held_prefix_lease {
+        Some(lease) => {
+            lease.verify()?;
+            None
+        }
+        None => Some(crate::prefixes::lease(paths, &prefix)?),
     };
+    let active_prefix_lease = held_prefix_lease
+        .or(prefix_lease.as_ref())
+        .context("Missing the game prefix lease")?;
+    if matches!(&resolved_runner, runner::ResolvedRunner::Wine(_)) {
+        active_prefix_lease.verify()?;
+        command.env("WINEPREFIX", active_prefix_lease.path());
+    }
     if detached {
         let mut leases = Vec::new();
         if let Some(lease) = runner_lease {
             leases.push(lease);
         }
-        let prefix_lease_file = if let Some(lease) = held_prefix_lease {
-            lease.try_clone_file()?
-        } else {
-            prefix_lease
-                .as_ref()
-                .context("Missing the detached launch prefix lease")?
-                .try_clone_file()?
-        };
-        leases.push(prefix_lease_file);
+        leases.push(active_prefix_lease.try_clone_file()?);
         let waiter = match &resolved_runner {
             runner::ResolvedRunner::Proton(_) => lifecycle::DetachedWaiter::Launcher,
             runner::ResolvedRunner::Wine(wine) => {
@@ -382,7 +395,7 @@ fn run_target(
         }
         return Ok(code);
     }
-    let _prefix_lease = prefix_lease;
+    let owned_prefix_lease = prefix_lease;
     if matches!(&resolved_runner, runner::ResolvedRunner::Wine(_)) {
         lifecycle::install_shutdown_handler()?;
     }
@@ -416,9 +429,14 @@ fn run_target(
 
     let started = std::time::Instant::now();
     let outcome = if let Some(wineserver) = wineserver.as_deref() {
-        lifecycle::wait_wine(
+        let prefix_lease = held_prefix_lease
+            .or(owned_prefix_lease.as_ref())
+            .context("Missing the managed Wine prefix lease")?;
+        command.env("WINEPREFIX", prefix_lease.path());
+        lifecycle::wait_wine_with_identity(
             &mut command,
             wineserver,
+            prefix_lease.identity(),
             || {
                 lifecycle::note_launch(paths, id.as_deref());
             },
@@ -517,8 +535,7 @@ pub fn create_prefix_with_runtime(
     selection: Option<&str>,
 ) -> Result<i32> {
     let prefix = prefix_path(paths, prefix)?;
-    let _prefix_lease = crate::prefixes::lease(paths, &prefix)?;
-    create_prefix_at(paths, prefix, runtime, selection)
+    create_prefix_at(paths, prefix, runtime, selection, None)
 }
 
 pub fn create_prefix_with_runtime_and_lease(
@@ -526,10 +543,11 @@ pub fn create_prefix_with_runtime_and_lease(
     prefix: Option<&Path>,
     runtime: Runtime,
     selection: Option<&str>,
-    _lease: &crate::prefixes::PrefixLease,
+    prefix_lease: &crate::prefixes::PrefixLease,
 ) -> Result<i32> {
     let prefix = prefix_path(paths, prefix)?;
-    create_prefix_at(paths, prefix, runtime, selection)
+    prefix_lease.ensure_matches(paths, &prefix)?;
+    create_prefix_at(paths, prefix, runtime, selection, Some(prefix_lease))
 }
 
 fn create_prefix_at(
@@ -537,7 +555,18 @@ fn create_prefix_at(
     prefix: PathBuf,
     runtime: Runtime,
     selection: Option<&str>,
+    held_prefix_lease: Option<&crate::prefixes::PrefixLease>,
 ) -> Result<i32> {
+    let owned_prefix_lease = if held_prefix_lease.is_none() {
+        Some(crate::prefixes::lease(paths, &prefix)?)
+    } else {
+        None
+    };
+    let prefix_lease = held_prefix_lease
+        .or(owned_prefix_lease.as_ref())
+        .context("Missing the Wine prefix lease")?;
+    prefix_lease.ensure_matches(paths, &prefix)?;
+    prefix_lease.verify()?;
     check_creatable_prefix(&prefix)?;
     let resolved = runner::resolve_runtime(paths, runtime, selection)?;
     let umu = match &resolved {
@@ -563,6 +592,7 @@ fn create_prefix_at(
             let code = exit_code(command)?;
             // UMU's empty target can initialize the prefix before Proton reports a missing executable.
             if initialized(&prefix)? {
+                prefix_lease.pin_created_identity()?;
                 if let Err(error) = crate::prefixes::remember(paths, &prefix) {
                     eprintln!("warning: could not record prefix location: {error:#}");
                 }
@@ -584,7 +614,14 @@ fn create_prefix_at(
             let mut command = wine_runtime_command(wineboot.as_os_str(), &prefix);
             command.arg("--init");
             let wineserver = wine.wineserver()?;
-            let code = lifecycle::wait_wine(&mut command, &wineserver, || {}, || None)?;
+            command.env("WINEPREFIX", prefix_lease.path());
+            let code = lifecycle::wait_wine_with_identity(
+                &mut command,
+                &wineserver,
+                prefix_lease.identity(),
+                || {},
+                || None,
+            )?;
             if code != 0 {
                 anyhow::bail!(
                     "wineboot exited with code {code} without initializing {}. Inspect the partial directory or choose a new empty path",
@@ -593,6 +630,7 @@ fn create_prefix_at(
             }
         }
     }
+    prefix_lease.pin_created_identity()?;
     check_prefix(&prefix)?;
     if let Err(error) = crate::prefixes::remember(paths, &prefix) {
         eprintln!("warning: could not record prefix location: {error:#}");

@@ -355,6 +355,126 @@ fi
 }
 
 #[test]
+fn managed_wine_cleanup_stays_on_leased_prefix_after_alias_retarget() {
+    use std::os::unix::fs::symlink;
+
+    let sandbox = Sandbox::new();
+    let selected = sandbox.path("selected");
+    let prefix_a = sandbox.path("prefix-a");
+    let prefix_b = sandbox.path("prefix-b");
+    let alias = sandbox.path("prefix-alias");
+    let waiting = sandbox.path("wineserver-waiting");
+    let client_done = sandbox.path("client-done");
+    fs::create_dir(&prefix_a).unwrap();
+    fs::create_dir(&prefix_b).unwrap();
+    symlink(&prefix_a, &alias).unwrap();
+    executable(&selected.join("wine"), "#!/bin/sh\nexit 0\n");
+    executable(
+        &selected.join("wineserver"),
+        &format!(
+            r#"#!/bin/sh
+printf '%s|%s\n' "$1" "$WINEPREFIX" >> "$HOME/server-prefixes"
+if [ "$1" = "-w" ] && [ ! -e "$HOME/wineserver-waiting" ]; then
+    : > {waiting:?}
+    while [ ! -e {client_done:?} ]; do /bin/sleep 0.01; done
+fi
+"#,
+            waiting = waiting,
+            client_done = client_done
+        ),
+    );
+    register_wine_game(&sandbox, &selected.join("wine"), &alias);
+
+    let child = launch_waiting_wine_game(&sandbox);
+    fs::remove_file(&alias).unwrap();
+    symlink(&prefix_b, &alias).unwrap();
+    fs::write(&client_done, "").unwrap();
+
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let prefix_a = prefix_a.canonicalize().unwrap();
+    assert_eq!(
+        fs::read_to_string(sandbox.path("server-prefixes")).unwrap(),
+        format!(
+            "-p|{}\n-p0|{}\n-w|{}\n",
+            prefix_a.display(),
+            prefix_a.display(),
+            prefix_a.display()
+        )
+    );
+}
+
+#[test]
+fn managed_wine_fails_closed_when_bound_prefix_is_replaced() {
+    let sandbox = Sandbox::new();
+    let selected = sandbox.path("selected");
+    let prefix = sandbox.path("prefix");
+    let original = sandbox.path("prefix-original");
+    let waiting = sandbox.path("wineserver-waiting");
+    let client_done = sandbox.path("client-done");
+    let returned = sandbox.path("wineserver-returned");
+    prepare_waiting_wine_game(&sandbox, &prefix);
+    executable(
+        &selected.join("wineserver"),
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = "-w" ]; then
+    : > {waiting:?}
+    while [ ! -e {client_done:?} ]; do /bin/sleep 0.01; done
+    : > {returned:?}
+fi
+"#,
+            waiting = waiting,
+            client_done = client_done,
+            returned = returned
+        ),
+    );
+
+    let mut child = launch_waiting_wine_game(&sandbox);
+    fs::rename(&prefix, &original).unwrap();
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+    fs::write(&client_done, "").unwrap();
+    assert!(wait_for_file(&returned, Duration::from_secs(3)));
+    let still_waiting_for_identity =
+        wait_for_child(&mut child, Duration::from_millis(150)).is_none();
+
+    let operation = sandbox.drabi(&[
+        "prefix",
+        "winecfg",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+
+    fs::remove_dir_all(&prefix).unwrap();
+    fs::rename(&original, &prefix).unwrap();
+    let output = child.wait_with_output().unwrap();
+
+    assert!(
+        still_waiting_for_identity,
+        "Wine lifecycle accepted wineserver -w for a replacement prefix"
+    );
+    assert!(!operation.status.success());
+    assert!(
+        String::from_utf8_lossy(&operation.stderr).contains("already in use"),
+        "{}",
+        String::from_utf8_lossy(&operation.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn detached_wine_holds_prefix_and_runner_leases_until_server_exit() {
     let sandbox = Sandbox::new();
     let runner_name = "wine-detached";

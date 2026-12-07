@@ -137,6 +137,8 @@ fn finish_install(
     options: InstallOptions,
     prefix_lease: &crate::prefixes::PrefixLease,
 ) -> Result<()> {
+    prefix_lease.ensure_matches(paths, prefix)?;
+    prefix_lease.verify()?;
     let pinned_runner = runner_path
         .to_str()
         .context("Runner path is not UTF-8")?
@@ -150,6 +152,7 @@ fn finish_install(
             prefix_lease,
         )?;
     }
+    prefix_lease.verify()?;
     let prefix = prefix.canonicalize()?;
     let root = wine_root(&prefix);
     let before = Snapshot::read(&root)?;
@@ -302,6 +305,7 @@ pub fn uninstall(paths: &Paths, id: &str, purge: bool) -> Result<()> {
         file.prefix.as_ref().map(|prefix| prefix.path.as_path()),
     )?;
     let prefix_lease = crate::prefixes::lease(paths, &prefix)?;
+    prefix_lease.verify()?;
     launch::check_prefix(&prefix)?;
     let prefix = prefix.canonicalize()?;
     let root = wine_root(&prefix);
@@ -398,6 +402,7 @@ pub fn uninstall(paths: &Paths, id: &str, purge: bool) -> Result<()> {
         fs::read_to_string(&config)? == raw,
         "The game configuration changed during uninstallation. Review it before removing the registration"
     );
+    prefix_lease.verify()?;
     if let Some(owner) = owner {
         // A second check under the configuration lock prevents a newly registered game losing its prefix.
         purge_owner(paths, id, &prefix)?;

@@ -266,15 +266,45 @@ pub fn wait_wine(
     on_start: impl FnOnce(),
     interrupted: impl Fn() -> Option<i32>,
 ) -> Result<i32> {
+    wait_wine_inner(command, wineserver, None, on_start, interrupted)
+}
+
+pub fn wait_wine_with_identity(
+    command: &mut Command,
+    wineserver: &std::path::Path,
+    identity: &crate::prefixes::PrefixIdentity,
+    on_start: impl FnOnce(),
+    interrupted: impl Fn() -> Option<i32>,
+) -> Result<i32> {
+    wait_wine_inner(command, wineserver, Some(identity), on_start, interrupted)
+}
+
+fn wait_wine_inner(
+    command: &mut Command,
+    wineserver: &std::path::Path,
+    identity: Option<&crate::prefixes::PrefixIdentity>,
+    on_start: impl FnOnce(),
+    interrupted: impl Fn() -> Option<i32>,
+) -> Result<i32> {
     command.env("WINESERVER", wineserver);
     install_shutdown_handler()?;
+    if let Some(identity) = identity {
+        identity.verify_or_pin_created()?;
+    }
     run_wineserver(command, wineserver, "-p")
         .context("Starting the selected Wine server persistently")?;
+    if let Some(identity) = identity {
+        identity.verify_or_pin_created()?;
+    }
     command.process_group(0);
 
     let interrupted_before_start = interrupted().or_else(shutdown_code);
     let launched = if interrupted_before_start.is_some() {
         Ok(None)
+    } else if let Some(identity) = identity
+        && let Err(error) = identity.verify_or_pin_created()
+    {
+        Err(error).context("Verifying the leased Wine prefix before launch")
     } else {
         match command.spawn() {
             Ok(mut child) => {
@@ -286,13 +316,38 @@ pub fn wait_wine(
     };
 
     loop {
+        if let Some(identity) = identity
+            && let Err(error) = identity.verify()
+        {
+            eprintln!("warning: cannot verify leased Wine prefix before cleanup: {error:#}");
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        }
         if let Err(error) = run_wineserver(command, wineserver, "-p0") {
             eprintln!("warning: could not reset Wine server persistence: {error:#}");
             thread::sleep(Duration::from_secs(1));
             continue;
         }
+        if let Some(identity) = identity
+            && let Err(error) = identity.verify()
+        {
+            eprintln!("warning: leased Wine prefix changed during cleanup: {error:#}");
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        }
         match run_wineserver(command, wineserver, "-w") {
-            Ok(()) => break,
+            Ok(()) => {
+                if let Some(identity) = identity
+                    && let Err(error) = identity.verify()
+                {
+                    eprintln!(
+                        "warning: leased Wine prefix changed during shutdown confirmation: {error:#}"
+                    );
+                    thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+                break;
+            }
             Err(error) => {
                 eprintln!("warning: could not confirm Wine server shutdown: {error:#}");
                 thread::sleep(Duration::from_secs(1));

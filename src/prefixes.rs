@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::Cell,
     collections::BTreeSet,
     fs::{self, File},
     os::unix::{
@@ -15,9 +16,61 @@ use std::{
     path::{Path, PathBuf},
 };
 
-struct PrefixIdentity {
-    path: PathBuf,
-    filesystem: Option<(u64, u64)>,
+pub(crate) struct PrefixIdentity {
+    pub(crate) path: PathBuf,
+    filesystem: Cell<Option<(u64, u64)>>,
+}
+
+impl PrefixIdentity {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn filesystem(&self) -> Option<(u64, u64)> {
+        self.filesystem.get()
+    }
+
+    pub(crate) fn verify(&self) -> Result<()> {
+        let current = resolved_prefix_identity(self.path.clone(), &self.path)?;
+        ensure!(
+            current.path == self.path
+                && self
+                    .filesystem
+                    .get()
+                    .map_or(true, |expected| current.filesystem.get() == Some(expected)),
+            "Wine prefix identity changed for {}",
+            self.path.display()
+        );
+        Ok(())
+    }
+
+    pub(crate) fn verify_or_pin_created(&self) -> Result<()> {
+        let current = resolved_prefix_identity(self.path.clone(), &self.path)?;
+        ensure!(
+            current.path == self.path,
+            "Wine prefix identity changed for {}",
+            self.path.display()
+        );
+        if let Some(expected) = self.filesystem.get() {
+            ensure!(
+                current.filesystem.get() == Some(expected),
+                "Wine prefix identity changed for {}",
+                self.path.display()
+            );
+        } else if let Some(filesystem) = current.filesystem.get() {
+            self.filesystem.set(Some(filesystem));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn pin_created_identity(&self) -> Result<()> {
+        self.verify_or_pin_created()?;
+        ensure!(
+            self.filesystem.get().is_some(),
+            "Wine prefix directory has not been created"
+        );
+        Ok(())
+    }
 }
 
 pub struct PrefixLease {
@@ -36,6 +89,10 @@ impl PrefixLease {
         &self.identity.path
     }
 
+    pub(crate) fn identity(&self) -> &PrefixIdentity {
+        &self.identity
+    }
+
     pub fn ensure_matches(&self, paths: &Paths, prefix: &Path) -> Result<()> {
         let requested = prefix_identity(paths, prefix)?;
         ensure!(
@@ -44,49 +101,24 @@ impl PrefixLease {
             self.identity.path.display(),
             requested.path.display()
         );
-        if let Some(expected) = self.identity.filesystem {
+        if let Some(expected) = self.identity.filesystem.get() {
             ensure!(
-                requested.filesystem == Some(expected),
+                requested.filesystem.get() == Some(expected),
                 "Wine prefix identity changed for {}",
                 self.identity.path.display()
             );
+        } else if let Some(filesystem) = requested.filesystem.get() {
+            self.identity.filesystem.set(Some(filesystem));
         }
         Ok(())
     }
 
     pub fn verify(&self) -> Result<()> {
-        let current = resolved_prefix_identity(self.identity.path.clone(), &self.identity.path)?;
-        ensure!(
-            current.path == self.identity.path
-                && self
-                    .identity
-                    .filesystem
-                    .map_or(true, |expected| current.filesystem == Some(expected)),
-            "Wine prefix identity changed for {}",
-            self.identity.path.display()
-        );
-        Ok(())
+        self.identity.verify()
     }
 
-    pub fn pin_created_identity(&mut self) -> Result<()> {
-        let current = resolved_prefix_identity(self.identity.path.clone(), &self.identity.path)?;
-        ensure!(
-            current.path == self.identity.path,
-            "Wine prefix identity changed for {}",
-            self.identity.path.display()
-        );
-        let filesystem = current
-            .filesystem
-            .context("Wine prefix directory has not been created")?;
-        if let Some(expected) = self.identity.filesystem {
-            ensure!(
-                filesystem == expected,
-                "Wine prefix identity changed for {}",
-                self.identity.path.display()
-            );
-        }
-        self.identity.filesystem = Some(filesystem);
-        Ok(())
+    pub fn pin_created_identity(&self) -> Result<()> {
+        self.identity.pin_created_identity()
     }
 }
 
@@ -153,7 +185,7 @@ fn resolved_prefix_identity(mut candidate: PathBuf, prefix: &Path) -> Result<Pre
                 };
                 return Ok(PrefixIdentity {
                     path: identity,
-                    filesystem,
+                    filesystem: Cell::new(filesystem),
                 });
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -318,7 +350,7 @@ pub fn tool(
     verbs: &[String],
 ) -> Result<i32> {
     let prefix = launch::prefix_path(paths, prefix)?;
-    let _prefix_lease = lease(paths, &prefix)?;
+    let prefix_lease = lease(paths, &prefix)?;
     launch::check_prefix(&prefix)?;
     ensure!(
         verbs
@@ -356,7 +388,9 @@ pub fn tool(
         }
         runner::ResolvedRunner::Wine(wine) => {
             let _runner_lease = crate::wine_releases::lease(paths, &wine.runner_path())?;
-            launch::check_prefix(&prefix)?;
+            prefix_lease.verify()?;
+            let prefix = prefix_lease.path();
+            launch::check_prefix(prefix)?;
             let wineserver = wine.wineserver()?;
             if tool == "winetricks" {
                 let executable = wine
@@ -364,10 +398,18 @@ pub fn tool(
                     .context("Winetricks was not found beside the Wine runner or in PATH")?;
                 let mut first_failure = 0;
                 for verb in verbs {
-                    launch::check_prefix(&prefix)?;
-                    let mut command = launch::wine_runtime_command(executable.as_os_str(), &prefix);
+                    prefix_lease.verify()?;
+                    launch::check_prefix(prefix)?;
+                    let mut command = launch::wine_runtime_command(executable.as_os_str(), prefix);
                     command.env("WINE", &wine.executable).arg(verb);
-                    let code = lifecycle::wait_wine(&mut command, &wineserver, || {}, || None)?;
+                    command.env("WINEPREFIX", prefix);
+                    let code = lifecycle::wait_wine_with_identity(
+                        &mut command,
+                        &wineserver,
+                        prefix_lease.identity(),
+                        || {},
+                        || None,
+                    )?;
                     if code != 0 {
                         eprintln!("warning: Winetricks verb {verb:?} exited with status {code}");
                         if first_failure == 0 {
@@ -377,9 +419,16 @@ pub fn tool(
                 }
                 return Ok(first_failure);
             }
-            let mut command = launch::wine_command(&wine, &prefix);
+            let mut command = launch::wine_command(&wine, prefix);
             command.arg(tool.trim_end_matches(".exe")).args(verbs);
-            lifecycle::wait_wine(&mut command, &wineserver, || {}, || None)
+            command.env("WINEPREFIX", prefix);
+            lifecycle::wait_wine_with_identity(
+                &mut command,
+                &wineserver,
+                prefix_lease.identity(),
+                || {},
+                || None,
+            )
         }
     }
 }
@@ -473,6 +522,58 @@ mod tests {
             format!("{error:#}").contains("prefix identity"),
             "{error:#}"
         );
+    }
+
+    #[test]
+    fn run_with_prefix_lease_rejects_a_different_prefix() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let paths = paths(sandbox.path());
+        let prefix_a = sandbox.path().join("prefix-a");
+        let prefix_b = sandbox.path().join("prefix-b");
+        fs::create_dir(&prefix_a).unwrap();
+        fs::create_dir(&prefix_b).unwrap();
+        let owner = lease(&paths, &prefix_a).unwrap();
+
+        let error = launch::run_with_prefix_lease(
+            &paths,
+            "missing.exe",
+            launch::Options {
+                prefix: Some(prefix_b),
+                ..Default::default()
+            },
+            &owner,
+        )
+        .unwrap_err();
+
+        assert!(
+            format!("{error:#}").contains("prefix identity"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn create_prefix_with_runtime_rejects_a_different_prefix_lease() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let paths = paths(sandbox.path());
+        let prefix_a = sandbox.path().join("prefix-a");
+        let prefix_b = sandbox.path().join("prefix-b");
+        fs::create_dir(&prefix_a).unwrap();
+        let owner = lease(&paths, &prefix_a).unwrap();
+
+        let error = launch::create_prefix_with_runtime_and_lease(
+            &paths,
+            Some(&prefix_b),
+            Runtime::Wine,
+            Some("missing"),
+            &owner,
+        )
+        .unwrap_err();
+
+        assert!(
+            format!("{error:#}").contains("prefix identity"),
+            "{error:#}"
+        );
+        assert!(!prefix_b.exists());
     }
 
     #[test]
