@@ -36,9 +36,9 @@
     "semantic_hash": ""
   },
   "src/game_session.rs": {
-    "mtime": 1796635900.6143336,
-    "seen": 1796636307.0085495,
-    "ast_hash": "8603a5b0d32322aa59a3ed7374b7aacd",
+    "mtime": 1796641096.6136692,
+    "seen": 1796641854.3347359,
+    "ast_hash": "a04e3dc03da7ec9e3220408bf9e45a12",
     "semantic_hash": ""
   },
   "src/installation.rs": {
@@ -54,21 +54,21 @@
     "semantic_hash": ""
   },
   "src/launch.rs": {
-    "mtime": 1796636637.1661663,
-    "seen": 1796636662.2707052,
-    "ast_hash": "8515cf80ff785904f011ab50a635d2cb",
+    "mtime": 1796641092.6334743,
+    "seen": 1796641854.334751,
+    "ast_hash": "546f7ef41f6cb4fb58825e6d20189b6a",
     "semantic_hash": ""
   },
   "src/lifecycle.rs": {
-    "mtime": 1796638067.6858637,
-    "seen": 1796638142.5233335,
-    "ast_hash": "39f6602ca9024061b4a38dc79a01084a",
+    "mtime": 1796641376.2875865,
+    "seen": 1796641854.3347552,
+    "ast_hash": "b468072513b7f0558e16600df7523207",
     "semantic_hash": ""
   },
   "src/main.rs": {
-    "mtime": 1796633567.3958855,
-    "seen": 1796636307.0085585,
-    "ast_hash": "bc72ed093e0705fe6c81868b246cb97f",
+    "mtime": 1796641110.302326,
+    "seen": 1796641854.334758,
+    "ast_hash": "a7d2dd5c7c09f92bfcd79f2ec1cdb79b",
     "semantic_hash": ""
   },
   "src/output.rs": {
@@ -84,9 +84,9 @@
     "semantic_hash": ""
   },
   "src/prefixes.rs": {
-    "mtime": 1796635455.7432196,
-    "seen": 1796636307.0085635,
-    "ast_hash": "6299e970c6c0a1b88c048c6a77412dec",
+    "mtime": 1796640934.7661319,
+    "seen": 1796641854.33477,
+    "ast_hash": "a7341a317eb0a0535421a5899131aa05",
     "semantic_hash": ""
   },
   "src/releases.rs": {
@@ -120,9 +120,9 @@
     "semantic_hash": ""
   },
   "tests/cli.rs": {
-    "mtime": 1796638093.765264,
-    "seen": 1796638142.5233865,
-    "ast_hash": "ac9df50941b1fde47168a548d6285423",
+    "mtime": 1796641785.8813019,
+    "seen": 1796641854.3347974,
+    "ast_hash": "c58cb522315c3e71f50832fada5d3724",
     "semantic_hash": ""
   },
   "tests/distribution.py": {
@@ -156,9 +156,9 @@
     "semantic_hash": ""
   },
   "docs/context.md": {
-    "mtime": 1796638156.2038102,
-    "seen": 1796638187.2531447,
-    "ast_hash": "e4bda0d0ebb74a3c7fc24ed3e5a5e8d7",
+    "mtime": 1796641819.7034867,
+    "seen": 1796641854.3348253,
+    "ast_hash": "04bb81f22bb614e2cbb904e2cc7fd926",
     "semantic_hash": ""
   },
   "docs/decisions/0001-delegate-runtime-to-umu.md": {
@@ -174,9 +174,9 @@
     "semantic_hash": ""
   },
   "docs/decisions/0003-wait-for-managed-wine-lifecycle.md": {
-    "mtime": 1796638156.2058103,
-    "seen": 1796638187.2531588,
-    "ast_hash": "b3fbc3f1dc428fff77983926f3d566a9",
+    "mtime": 1796641819.7114868,
+    "seen": 1796641854.334839,
+    "ast_hash": "2860395246a6418668be1fc38a743b60",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-12-06-wine-runtime-support.md": {
@@ -198,9 +198,21 @@
     "semantic_hash": ""
   },
   "docs/user-guide.md": {
-    "mtime": 1796638156.2008104,
-    "seen": 1796638187.253176,
-    "ast_hash": "5ca763eb354b05c24833ad33e843b93d",
+    "mtime": 1796641819.7004867,
+    "seen": 1796641854.3348672,
+    "ast_hash": "548c88fb1e866464ce20b45d820731eb",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-12-07-wine-lifecycle-hardening.md": {
+    "mtime": 1796640665.355065,
+    "seen": 1796641854.3348494,
+    "ast_hash": "d55428ac8e3e079213980a36bbc30c43",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-12-07-wine-lifecycle-hardening-design.md": {
+    "mtime": 1796640668.8099742,
+    "seen": 1796641854.3348582,
+    "ast_hash": "a267cbfa696e235409c2882bdcbe53ec",
     "semantic_hash": ""
   }
 }
