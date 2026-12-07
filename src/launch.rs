@@ -127,7 +127,30 @@ pub fn run(paths: &Paths, target: &str, options: Options) -> Result<i32> {
     } else {
         None
     };
-    run_target(paths, target, game, options, || None)
+    run_target(paths, target, game, options, || None, None)
+}
+
+pub fn run_with_prefix_lease(
+    paths: &Paths,
+    target: &str,
+    options: Options,
+    lease: &crate::prefixes::PrefixLease,
+) -> Result<i32> {
+    let game = if !target.contains('/') && paths.game_path(target).is_ok_and(|path| path.exists()) {
+        Some(paths.load_game(target)?)
+    } else {
+        None
+    };
+    let prefix = prefix_path(
+        paths,
+        options.prefix.as_deref().or_else(|| {
+            game.as_ref()
+                .and_then(|file| file.prefix.as_ref())
+                .map(|prefix| prefix.path.as_path())
+        }),
+    )?;
+    lease.ensure_matches(paths, &prefix)?;
+    run_target(paths, target, game, options, || None, Some(lease))
 }
 
 pub fn run_registered(
@@ -137,7 +160,7 @@ pub fn run_registered(
     interruption: impl Fn() -> Option<i32>,
 ) -> Result<i32> {
     let id = game.game.id.clone();
-    run_target(paths, &id, Some(game), options, interruption)
+    run_target(paths, &id, Some(game), options, interruption, None)
 }
 
 fn run_target(
@@ -146,6 +169,7 @@ fn run_target(
     game: Option<GameFile>,
     options: Options,
     interruption: impl Fn() -> Option<i32>,
+    held_prefix_lease: Option<&crate::prefixes::PrefixLease>,
 ) -> Result<i32> {
     let target_path = Path::new(target);
     let game_exe = game.as_ref().map(|file| file.game.exe.as_path());
@@ -206,6 +230,9 @@ fn run_target(
                 .map(|prefix| prefix.path.as_path())
         }),
     )?;
+    if let Some(lease) = held_prefix_lease {
+        lease.ensure_matches(paths, &prefix)?;
+    }
 
     let id = game.as_ref().map(|file| file.game.id.clone());
     let (mut performance, mut gamescope, lifecycle) =
@@ -336,13 +363,47 @@ fn run_target(
             crate::wine_releases::lease(paths, &wine.runner_path())?
         }
     };
+    let prefix_lease = match held_prefix_lease {
+        Some(lease) => {
+            lease.verify()?;
+            None
+        }
+        None => Some(crate::prefixes::lease(paths, &prefix)?),
+    };
+    let active_prefix_lease = held_prefix_lease
+        .or(prefix_lease.as_ref())
+        .context("Missing the game prefix lease")?;
+    if matches!(&resolved_runner, runner::ResolvedRunner::Wine(_)) {
+        active_prefix_lease.verify()?;
+        command.env("WINEPREFIX", active_prefix_lease.path());
+    }
     if detached {
-        let code = lifecycle::detach(paths, command, runner_lease)?;
+        let mut leases = Vec::new();
+        if let Some(lease) = runner_lease {
+            leases.push(lease);
+        }
+        leases.push(active_prefix_lease.try_clone_file()?);
+        let waiter = match &resolved_runner {
+            runner::ResolvedRunner::Proton(_) => lifecycle::DetachedWaiter::Launcher,
+            runner::ResolvedRunner::Wine(wine) => lifecycle::DetachedWaiter::Wine {
+                wineserver: wine.wineserver()?,
+                identity: active_prefix_lease.identity().clone(),
+            },
+        };
+        let code = lifecycle::detach(paths, command, leases, waiter)?;
         if code == 0 {
             lifecycle::note_launch(paths, id.as_deref());
         }
         return Ok(code);
     }
+    let owned_prefix_lease = prefix_lease;
+    if matches!(&resolved_runner, runner::ResolvedRunner::Wine(_)) {
+        lifecycle::install_shutdown_handler()?;
+    }
+    let wineserver = match &resolved_runner {
+        runner::ResolvedRunner::Wine(wine) => Some(wine.wineserver()?),
+        runner::ResolvedRunner::Proton(_) => None,
+    };
     if let Some(code) = interruption() {
         return Ok(code);
     }
@@ -354,7 +415,7 @@ fn run_target(
             return Ok(code);
         }
         Err(error) => {
-            lifecycle::post_exit(&lifecycle, &command, 125);
+            lifecycle::post_exit(&lifecycle, &command, lifecycle::STARTUP_FAILURE_EXIT_CODE);
             return Err(error);
         }
         _ => {}
@@ -368,22 +429,37 @@ fn run_target(
     }
 
     let started = std::time::Instant::now();
-    let status = command
-        .spawn()
-        .and_then(|mut child| {
-            lifecycle::note_launch(paths, id.as_deref());
-            child.wait()
-        })
-        .context(match selected_runtime {
-            Runtime::Umu => "Starting the managed UMU launcher",
-            Runtime::Wine => "Starting Wine",
-        });
-    let code = match status {
-        Ok(status) => status_code(status),
+    let outcome = if let Some(wineserver) = wineserver.as_deref() {
+        let prefix_lease = held_prefix_lease
+            .or(owned_prefix_lease.as_ref())
+            .context("Missing the managed Wine prefix lease")?;
+        let mut leases = Vec::new();
+        if let Some(runner_lease) = runner_lease.as_ref() {
+            leases.push(runner_lease.try_clone()?);
+        }
+        leases.push(prefix_lease.try_clone_file()?);
+        lifecycle::run_wine_managed(
+            &command,
+            wineserver,
+            prefix_lease.identity().clone(),
+            leases,
+            id.as_deref(),
+            interruption,
+        )
+    } else {
+        command
+            .spawn()
+            .and_then(|mut child| {
+                lifecycle::note_launch(paths, id.as_deref());
+                child.wait()
+            })
+            .map(status_code)
+            .context("Starting the managed UMU launcher")
+    };
+    let code = match outcome {
+        Ok(code) => code,
         Err(error) => {
-            if !lifecycle.pre_launch.is_empty() {
-                lifecycle::post_exit(&lifecycle, &command, 125);
-            }
+            lifecycle::post_exit(&lifecycle, &command, lifecycle::STARTUP_FAILURE_EXIT_CODE);
             return Err(error);
         }
     };
@@ -461,6 +537,38 @@ pub fn create_prefix_with_runtime(
     selection: Option<&str>,
 ) -> Result<i32> {
     let prefix = prefix_path(paths, prefix)?;
+    create_prefix_at(paths, prefix, runtime, selection, None)
+}
+
+pub fn create_prefix_with_runtime_and_lease(
+    paths: &Paths,
+    prefix: Option<&Path>,
+    runtime: Runtime,
+    selection: Option<&str>,
+    prefix_lease: &crate::prefixes::PrefixLease,
+) -> Result<i32> {
+    let prefix = prefix_path(paths, prefix)?;
+    prefix_lease.ensure_matches(paths, &prefix)?;
+    create_prefix_at(paths, prefix, runtime, selection, Some(prefix_lease))
+}
+
+fn create_prefix_at(
+    paths: &Paths,
+    prefix: PathBuf,
+    runtime: Runtime,
+    selection: Option<&str>,
+    held_prefix_lease: Option<&crate::prefixes::PrefixLease>,
+) -> Result<i32> {
+    let owned_prefix_lease = if held_prefix_lease.is_none() {
+        Some(crate::prefixes::lease(paths, &prefix)?)
+    } else {
+        None
+    };
+    let prefix_lease = held_prefix_lease
+        .or(owned_prefix_lease.as_ref())
+        .context("Missing the Wine prefix lease")?;
+    prefix_lease.ensure_matches(paths, &prefix)?;
+    prefix_lease.verify()?;
     check_creatable_prefix(&prefix)?;
     let resolved = runner::resolve_runtime(paths, runtime, selection)?;
     let umu = match &resolved {
@@ -486,6 +594,7 @@ pub fn create_prefix_with_runtime(
             let code = exit_code(command)?;
             // UMU's empty target can initialize the prefix before Proton reports a missing executable.
             if initialized(&prefix)? {
+                prefix_lease.pin_created_identity()?;
                 if let Err(error) = crate::prefixes::remember(paths, &prefix) {
                     eprintln!("warning: could not record prefix location: {error:#}");
                 }
@@ -500,13 +609,26 @@ pub fn create_prefix_with_runtime(
             }
         }
         runner::ResolvedRunner::Wine(wine) => {
-            let _runner_lease = crate::wine_releases::lease(paths, &wine.runner_path())?;
+            let runner_lease = crate::wine_releases::lease(paths, &wine.runner_path())?;
             let wineboot = wine
                 .helper("wineboot")
                 .context("No wineboot helper found for the selected Wine runner")?;
             let mut command = wine_runtime_command(wineboot.as_os_str(), &prefix);
             command.arg("--init");
-            let code = exit_code_for_runtime(command, Runtime::Wine)?;
+            let wineserver = wine.wineserver()?;
+            command.env("WINEPREFIX", prefix_lease.path());
+            let mut worker_leases = vec![prefix_lease.try_clone_file()?];
+            if let Some(runner_lease) = runner_lease {
+                worker_leases.push(runner_lease.try_clone()?);
+            }
+            let code = lifecycle::run_wine_managed(
+                &command,
+                &wineserver,
+                prefix_lease.identity().clone(),
+                worker_leases,
+                None,
+                || None,
+            )?;
             if code != 0 {
                 anyhow::bail!(
                     "wineboot exited with code {code} without initializing {}. Inspect the partial directory or choose a new empty path",
@@ -515,6 +637,7 @@ pub fn create_prefix_with_runtime(
             }
         }
     }
+    prefix_lease.pin_created_identity()?;
     check_prefix(&prefix)?;
     if let Err(error) = crate::prefixes::remember(paths, &prefix) {
         eprintln!("warning: could not record prefix location: {error:#}");
@@ -594,23 +717,13 @@ pub fn exit_code(mut command: Command) -> Result<i32> {
     managed_status(&mut command).map(status_code)
 }
 
-pub fn exit_code_for_runtime(mut command: Command, runtime: Runtime) -> Result<i32> {
-    command
-        .status()
-        .map(status_code)
-        .with_context(|| match runtime {
-            Runtime::Umu => "Starting the managed UMU launcher",
-            Runtime::Wine => "Starting Wine",
-        })
-}
-
 fn managed_status(command: &mut Command) -> Result<ExitStatus> {
     command
         .status()
         .context("Starting the managed UMU launcher")
 }
 
-fn status_code(status: ExitStatus) -> i32 {
+pub(crate) fn status_code(status: ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status
         .code()
