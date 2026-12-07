@@ -198,12 +198,7 @@ fn wineserver_is_resolved_from_the_selected_runner() {
     assert_eq!(output.status.code(), Some(19));
     assert_eq!(
         fs::read_to_string(sandbox.path("selected-server")).unwrap(),
-        format!(
-            "-p|{}\nlauncher\n-p0|{}\n-w|{}\n",
-            prefix.display(),
-            prefix.display(),
-            prefix.display()
-        )
+        format!("launcher\n-w|{}\n", prefix.display())
     );
     assert!(!sandbox.path("decoy-server").exists());
 }
@@ -347,12 +342,7 @@ fi
     assert!(sandbox.path("data/drabi/playtime/demo").is_file());
     assert_eq!(
         fs::read_to_string(sandbox.path("server-events")).unwrap(),
-        format!(
-            "-p|{}\nlauncher\n-p0|{}\n-w|{}\n",
-            prefix.display(),
-            prefix.display(),
-            prefix.display()
-        )
+        format!("launcher\n-w|{}\n", prefix.display())
     );
 }
 
@@ -401,12 +391,7 @@ fi
     let prefix_a = prefix_a.canonicalize().unwrap();
     assert_eq!(
         fs::read_to_string(sandbox.path("server-prefixes")).unwrap(),
-        format!(
-            "-p|{}\n-p0|{}\n-w|{}\n",
-            prefix_a.display(),
-            prefix_a.display(),
-            prefix_a.display()
-        )
+        format!("-w|{}\n", prefix_a.display())
     );
 }
 
@@ -486,6 +471,7 @@ fn managed_wine_startup_prefix_drift_keeps_lease_until_identity_returns() {
     let release_startup = sandbox.path("release-startup");
     let server_waiting = sandbox.path("server-waiting");
     let client_done = sandbox.path("client-done");
+    let stderr_path = sandbox.path("drabi-stderr");
     fs::create_dir_all(prefix.join("drive_c")).unwrap();
     fs::write(prefix.join("system.reg"), "").unwrap();
     executable(
@@ -497,33 +483,58 @@ fn managed_wine_startup_prefix_drift_keeps_lease_until_identity_returns() {
         &format!(
             r#"#!/bin/sh
 printf '%s\n' "$1" >> "$HOME/server-events"
-if [ "$1" = "-p" ] && [ ! -e "$HOME/startup-complete" ]; then
-    : > {startup_waiting:?}
-    while [ ! -e {release_startup:?} ] && [ -d "$HOME" ]; do /bin/sleep 0.01; done
-    : > "$HOME/startup-complete"
-elif [ "$1" = "-w" ]; then
+if [ "$1" = "-w" ]; then
     if [ -e "$HOME/hold-wait" ]; then
         : > {server_waiting:?}
         while [ ! -e {client_done:?} ] && [ -d "$HOME" ]; do /bin/sleep 0.01; done
     fi
 fi
 "#,
-            startup_waiting = startup_waiting,
-            release_startup = release_startup,
             server_waiting = server_waiting,
             client_done = client_done
         ),
     );
     register_wine_game(&sandbox, &selected.join("wine"), &prefix);
 
-    let mut child = sandbox.command(&["run", "demo"]).spawn().unwrap();
+    let pre_launch = sandbox.path("pre-launch");
+    executable(
+        &pre_launch,
+        &format!(
+            "#!/bin/sh\n: > {:?}\nwhile [ ! -e {:?} ]; do /bin/sleep 0.01; done\n",
+            startup_waiting, release_startup
+        ),
+    );
+    let game = sandbox.path("config/drabi/games/demo.toml");
+    let mut configuration = fs::read_to_string(&game).unwrap();
+    configuration.push_str(&format!(
+        "\n[lifecycle]\npre_launch = [{:?}]\n",
+        pre_launch.to_str().unwrap()
+    ));
+    fs::write(game, configuration).unwrap();
+
+    let mut command = sandbox.command(&["run", "demo"]);
+    command.stderr(Stdio::from(fs::File::create(&stderr_path).unwrap()));
+    let mut child = command.spawn().unwrap();
     assert!(wait_for_file(&startup_waiting, Duration::from_secs(3)));
     fs::rename(&prefix, &original).unwrap();
     fs::create_dir_all(prefix.join("drive_c")).unwrap();
     fs::write(prefix.join("system.reg"), "").unwrap();
     fs::write(&release_startup, "").unwrap();
-    thread::sleep(Duration::from_millis(100));
-
+    let identity_rejected = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if fs::read_to_string(&stderr_path)
+                .unwrap_or_default()
+                .contains("cannot verify leased Wine prefix before cleanup")
+            {
+                break true;
+            }
+            if server_waiting.exists() || Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
     let still_waiting_for_identity = child.try_wait().unwrap().is_none();
     let launcher_not_started = !sandbox.path("launcher-started").exists();
     let operation = sandbox.drabi(&[
@@ -543,6 +554,10 @@ fi
     fs::write(&client_done, "").unwrap();
     let status = child.wait().unwrap();
 
+    assert!(
+        identity_rejected,
+        "worker did not reject the changed prefix identity"
+    );
     assert!(
         still_waiting_for_identity,
         "worker released its lease after startup prefix identity drift"
@@ -1042,80 +1057,6 @@ fn session_supervisor_signal_keeps_lease_until_child_exit() {
 }
 
 #[test]
-fn failed_wineserver_persistence_still_confirms_shutdown_before_releasing_lease() {
-    let sandbox = Sandbox::new();
-    let selected = sandbox.path("selected");
-    let prefix = sandbox.path("prefix");
-    let client_done = sandbox.path("client-done");
-    let waiting = sandbox.path("wineserver-waiting");
-    let launcher_started = sandbox.path("wine-launcher-started");
-    executable(
-        &selected.join("wine"),
-        &format!("#!/bin/sh\n: > {:?}\n", launcher_started),
-    );
-    executable(
-        &selected.join("wineserver"),
-        &format!(
-            r#"#!/bin/sh
-printf '%s\n' "$1" >> "$HOME/server-events"
-if [ "$1" = "-p" ]; then
-    : > "$HOME/persistence-failed"
-    exit 1
-fi
-if [ "$1" = "-w" ]; then
-    : > {waiting:?}
-    while [ ! -e {client_done:?} ]; do /bin/sleep 0.01; done
-fi
-"#,
-            waiting = waiting,
-            client_done = client_done
-        ),
-    );
-    register_wine_game(&sandbox, &selected.join("wine"), &prefix);
-
-    let mut child = sandbox.command(&["run", "demo"]).spawn().unwrap();
-    let shutdown_waiting = wait_for_file(&waiting, Duration::from_secs(3));
-    let operation = shutdown_waiting.then(|| {
-        sandbox.drabi(&[
-            "prefix",
-            "winecfg",
-            prefix.to_str().unwrap(),
-            "--runtime",
-            "wine",
-            "--runner",
-            "selected",
-        ])
-    });
-
-    fs::write(&client_done, "").unwrap();
-    let Some(status) = wait_for_child(&mut child, Duration::from_secs(5)) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("Wine lifecycle did not finish after shutdown confirmation");
-    };
-
-    assert!(
-        shutdown_waiting,
-        "failed persistence setup bypassed wineserver shutdown confirmation"
-    );
-    let operation = operation.unwrap();
-    assert!(
-        !operation.status.success()
-            && String::from_utf8_lossy(&operation.stderr).contains("already in use"),
-        "{}",
-        String::from_utf8_lossy(&operation.stderr)
-    );
-    assert!(
-        !status.success(),
-        "failed wineserver -p must remain an error"
-    );
-    assert!(!launcher_started.exists(), "Wine launched after -p failed");
-    let events = fs::read_to_string(sandbox.path("server-events")).unwrap();
-    assert!(events.lines().any(|line| line == "-p0"));
-    assert!(events.lines().any(|line| line == "-w"));
-}
-
-#[test]
 fn newly_created_prefix_identity_is_pinned_before_shutdown_wait() {
     let sandbox = Sandbox::new();
     let selected = sandbox.path("selected");
@@ -1135,13 +1076,12 @@ fn newly_created_prefix_identity_is_pinned_before_shutdown_wait() {
         &format!(
             r#"#!/bin/sh
 printf '%s\n' "$1" >> "$HOME/server-events"
-if [ "$1" = "-p0" ] && [ ! -e "$HOME/prefix-replaced-once" ]; then
+if [ "$1" = "-w" ] && [ ! -e "$HOME/prefix-replaced-once" ]; then
     : > "$HOME/prefix-replaced-once"
     mv "$WINEPREFIX" {original:?}
     mkdir "$WINEPREFIX"
     : > {replaced:?}
-fi
-if [ "$1" = "-w" ]; then
+elif [ "$1" = "-w" ]; then
     : > {waiting:?}
     while [ ! -e {client_done:?} ]; do /bin/sleep 0.01; done
 fi
@@ -1176,7 +1116,7 @@ fi
         loop {
             if fs::read_to_string(&stderr_path)
                 .unwrap_or_default()
-                .contains("leased Wine prefix changed during cleanup")
+                .contains("leased Wine prefix changed during shutdown confirmation")
             {
                 break true;
             }
@@ -1235,7 +1175,7 @@ fn wineserver_control_failure_does_not_complete_the_session() {
     let prefix = sandbox.path("prefix");
     let client_done = sandbox.path("client-done");
     let waiting = sandbox.path("wineserver-waiting");
-    let third_failure = sandbox.path("third-reset-failure");
+    let third_failure = sandbox.path("third-wait-failure");
     let recovered = sandbox.path("recover-wineserver");
     let stderr_path = sandbox.path("drabi-stderr");
     executable(&selected.join("wine"), "#!/bin/sh\nexit 0\n");
@@ -1244,10 +1184,10 @@ fn wineserver_control_failure_does_not_complete_the_session() {
         &format!(
             r#"#!/bin/sh
 printf '%s\n' "$1" >> "$HOME/server-events"
-if [ "$1" = "-p0" ] && [ ! -e {recovered:?} ]; then
-    count=$(cat "$HOME/reset-failure-count" 2>/dev/null || echo 0)
+if [ "$1" = "-w" ] && [ ! -e {recovered:?} ]; then
+    count=$(cat "$HOME/wait-failure-count" 2>/dev/null || echo 0)
     count=$((count + 1))
-    printf '%s\n' "$count" > "$HOME/reset-failure-count"
+    printf '%s\n' "$count" > "$HOME/wait-failure-count"
     if [ "$count" = 3 ]; then : > {third_failure:?}; fi
     exit 1
 fi
@@ -1275,7 +1215,7 @@ fi
         fs::write(&client_done, "").unwrap();
         let output = child.wait_with_output().unwrap();
         panic!(
-            "Wine lifecycle did not retry persistence reset: {}",
+            "Wine lifecycle did not retry wineserver wait: {}",
             output.status
         );
     }
@@ -1312,7 +1252,7 @@ fi
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     let events = fs::read_to_string(sandbox.path("server-events")).unwrap();
-    assert!(events.lines().filter(|line| *line == "-p0").count() >= 4);
+    assert!(events.lines().all(|line| line == "-w"));
     assert_eq!(notice_count, 1, "{diagnostics}");
     assert!(actionable, "{diagnostics}");
     assert!(
@@ -1336,16 +1276,6 @@ fn wineserver_recovers_after_repeated_cleanup_failures() {
         &format!(
             r#"#!/bin/sh
 printf '%s\n' "$1" >> "$HOME/server-events"
-if [ "$1" = "-p0" ]; then
-    if [ ! -e "$HOME/reset-failed-once" ]; then
-        : > "$HOME/reset-failed-once"
-        exit 1
-    fi
-    if [ ! -e "$HOME/reset-failed-twice" ]; then
-        : > "$HOME/reset-failed-twice"
-        exit 1
-    fi
-fi
 if [ "$1" = "-w" ]; then
     if [ ! -e "$HOME/wait-failed-once" ]; then
         : > "$HOME/wait-failed-once"
@@ -1376,7 +1306,7 @@ fi
     }
 
     let events = fs::read_to_string(sandbox.path("server-events")).unwrap();
-    let reset_attempts = events.lines().filter(|line| *line == "-p0").count();
+    assert!(events.lines().all(|line| line == "-w"));
     let wait_attempts = events.lines().filter(|line| *line == "-w").count();
     let operation = sandbox.drabi(&[
         "prefix",
@@ -1395,7 +1325,6 @@ fi
         panic!("Wine lifecycle retained ownership after server shutdown");
     };
     assert!(status.success());
-    assert_eq!(reset_attempts, 5);
     assert_eq!(wait_attempts, 3);
     assert!(
         !operation.status.success()

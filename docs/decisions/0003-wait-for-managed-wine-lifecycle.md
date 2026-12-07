@@ -12,7 +12,7 @@ Drabi needs to preserve prefix integrity across its managed launches and mutatin
 
 ## Decision
 
-For managed Wine work, resolve `wineserver` from the selected Wine runner and set `WINESERVER` on the launch command to that exact executable, overriding inherited and game-configured values. Start it persistently with `-p` before launching Wine; after the launcher exits, reset persistence with `-p0` and wait for server shutdown with `-w`. Bound each control invocation to 30 seconds; on timeout, terminate and reap that control process group, treat the attempt as failed, and retry. A timeout is never shutdown confirmation. Only successful `-w` against an unchanged leased identity completes the session. Do not use `wineserver -k` for normal cleanup.
+For managed Wine work, resolve `wineserver` from the selected Wine runner and set `WINESERVER` on the launch command to that exact executable, overriding inherited and game-configured values. Start it with zero idle persistence using `-p0` before launching Wine; after the launcher exits, wait for server shutdown with `-w`. Wine applies persistence when a server starts, so a later `-p0` invocation cannot reset the already-running server. Bound each control invocation to 30 seconds; on timeout, terminate and reap that control process group, treat the attempt as failed, and retry. A timeout is never shutdown confirmation. Only successful `-w` against an unchanged leased identity completes the session. Do not use `wineserver -k` for normal cleanup.
 
 Bind each prefix lease to its resolved absolute path and filesystem device/inode when present. Validate caller-supplied leases against the requested prefix, and use the lease-bound path for Wine and wineserver operations. If identity changes, do not accept cleanup success; retain ownership until the path again resolves to the leased identity. The existing Wine-specific worker owns transferred leases for both foreground managed and detached Wine waits. The foreground parent waits for that worker, relays handled signals, and runs playtime and post-exit hooks only after normal worker completion. If the front end is killed, the worker continues to hold ownership and wait for server shutdown; hooks and playtime cannot run after the front end is gone. Forward shutdown signals to the Wine launcher process group and send `SIGKILL` to that group if it has not exited after five seconds; always continue the wineserver shutdown check before completing the session.
 
@@ -33,14 +33,14 @@ Use an exclusive per-prefix Drabi lease for managed launches and prefix-mutating
 - Persistent cleanup failures keep the session active and leases held, while periodic recovery notices explain safe next steps without recommending forceful cleanup.
 - Killing the foreground Drabi process does not release the worker's prefix or runner lease, but playtime and hooks cannot run after that process is gone.
 - Prefix paths traversing dangling symlinks are rejected so a lease cannot change identity during prefix initialization.
-- The lease does not coordinate applications started outside Drabi. Restoring zero persistence may affect external Wine clients that share the prefix; users should close them or use separate prefixes.
+- The lease does not coordinate applications started outside Drabi. Zero persistence may affect external Wine clients that share the prefix; users should close them or use separate prefixes.
 - If Wine cannot confirm server shutdown, the managed command can remain blocked while it retains ownership. This is preferable to reporting a completed session while Wine may still be using the prefix.
 - Repeated transient wineserver cleanup errors can recover; persistent failures remain fail-closed and keep ownership.
 - UMU/Proton lifecycle behavior is unchanged.
 
 ## Alternatives considered
 
-- Call `wineserver -w` without first starting a persistent server. Rejected because it can return before the Wine launcher has initialized its server.
+- Start the server with `-p` and call `-p0` after launcher exit. Rejected because persistence options apply to a newly started server; the second process cannot change the active server holding the prefix lock.
 - Poll Wine sockets or lock files. Rejected because these are implementation details and still leave a race before the wait begins.
 - Infer Windows-client lifetime from Linux descendants or build a general process manager. Rejected because Linux PPID does not establish Wine client lifetime and this is outside the feature scope.
 - Use `wineserver -k` to clean up. Rejected because forcibly terminating the server is not a safe normal completion signal and may disrupt clients.
