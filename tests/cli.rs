@@ -2,7 +2,9 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 struct Sandbox(tempfile::TempDir);
@@ -16,16 +18,20 @@ impl Sandbox {
         self.0.path().join(relative)
     }
 
-    fn drabi(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_drabi"))
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_drabi"));
+        command
             .env("HOME", self.0.path())
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("XDG_DATA_HOME", self.path("data"))
             .env("UMU_NO_PROTON", "1")
             .env_remove("STEAMGRIDDB_API_KEY")
-            .args(args)
-            .output()
-            .unwrap()
+            .args(args);
+        command
+    }
+
+    fn drabi(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     fn drabi_with_path(&self, args: &[&str], path: &Path) -> Output {
@@ -55,6 +61,210 @@ fn executable(path: &Path, body: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, body).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn register_wine_game(sandbox: &Sandbox, wine: &Path, prefix: &Path) {
+    let exe = sandbox.path("Game.exe");
+    fs::write(&exe, "").unwrap();
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+    sandbox.ok(&["wine", "register", "selected", wine.to_str().unwrap()]);
+    sandbox.ok(&[
+        "game",
+        "add",
+        "--id",
+        "demo",
+        "--name",
+        "Demo",
+        "--exe",
+        exe.to_str().unwrap(),
+        "--prefix",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+}
+
+fn wait_for_file(path: &Path, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if path.exists() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    path.exists()
+}
+
+#[test]
+fn wineserver_is_resolved_from_the_selected_runner() {
+    let sandbox = Sandbox::new();
+    let selected = sandbox.path("selected");
+    let decoy_path = sandbox.path("decoy-path");
+    let prefix = sandbox.path("prefix");
+    executable(
+        &selected.join("wine"),
+        "#!/bin/sh\nprintf 'launcher\\n' >> \"$HOME/selected-server\"\nexit 19\n",
+    );
+    executable(
+        &selected.join("wineserver"),
+        "#!/bin/sh\nprintf '%s|%s\\n' \"$1\" \"$WINEPREFIX\" >> \"$HOME/selected-server\"\n",
+    );
+    executable(
+        &decoy_path.join("wineserver"),
+        "#!/bin/sh\necho wrong > \"$HOME/decoy-server\"\n",
+    );
+    register_wine_game(&sandbox, &selected.join("wine"), &prefix);
+
+    let output = sandbox.drabi_with_path(&["run", "demo"], &decoy_path);
+
+    assert_eq!(output.status.code(), Some(19));
+    assert_eq!(
+        fs::read_to_string(sandbox.path("selected-server")).unwrap(),
+        format!(
+            "-p|{}\nlauncher\n-p0|{}\n-w|{}\n",
+            prefix.display(),
+            prefix.display(),
+            prefix.display()
+        )
+    );
+    assert!(!sandbox.path("decoy-server").exists());
+}
+
+#[test]
+fn managed_wine_waits_for_server_after_launcher_exits() {
+    let sandbox = Sandbox::new();
+    let selected = sandbox.path("selected");
+    let prefix = sandbox.path("prefix");
+    let launcher_exited = sandbox.path("launcher-exited");
+    let waiting = sandbox.path("wineserver-waiting");
+    let client_done = sandbox.path("client-done");
+    executable(
+        &selected.join("wine"),
+        &format!(
+            "#!/bin/sh\nprintf 'launcher\\n' >> \"$HOME/server-events\"\n: > {:?}\nexit 23\n",
+            launcher_exited
+        ),
+    );
+    executable(
+        &selected.join("wineserver"),
+        &format!(
+            r#"#!/bin/sh
+printf '%s|%s\n' "$1" "$WINEPREFIX" >> "$HOME/server-events"
+if [ "$1" = "-w" ]; then
+    : > {waiting:?}
+    while [ ! -e {client_done:?} ]; do /bin/sleep 0.01; done
+fi
+"#,
+            waiting = waiting,
+            client_done = client_done
+        ),
+    );
+    register_wine_game(&sandbox, &selected.join("wine"), &prefix);
+
+    let hook = sandbox.path("post-exit");
+    executable(
+        &hook,
+        "#!/bin/sh\nprintf '%s' \"$DRABI_EXIT_CODE\" > \"$HOME/hook-done\"\n",
+    );
+    let game = sandbox.path("config/drabi/games/demo.toml");
+    let mut body = fs::read_to_string(&game).unwrap();
+    body.push_str(&format!(
+        "\n[lifecycle]\ntrack_playtime = true\npost_exit = [{:?}]\n",
+        hook.to_str().unwrap()
+    ));
+    fs::write(game, body).unwrap();
+
+    let mut command = sandbox.command(&["run", "demo"]);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let runtime_wait_started = wait_for_file(&launcher_exited, Duration::from_secs(3))
+        && wait_for_file(&waiting, Duration::from_secs(3));
+    if !runtime_wait_started {
+        fs::write(&client_done, "").unwrap();
+        let output = child.wait_with_output().unwrap();
+        panic!(
+            "Wine lifecycle did not reach wineserver -w: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "Drabi returned before the Wine client ended"
+    );
+    assert!(!sandbox.path("hook-done").exists());
+    assert!(!sandbox.path("data/drabi/playtime/demo").exists());
+    fs::write(&client_done, "").unwrap();
+
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(23));
+    assert_eq!(fs::read_to_string(sandbox.path("hook-done")).unwrap(), "23");
+    assert!(sandbox.path("data/drabi/playtime/demo").is_file());
+    assert_eq!(
+        fs::read_to_string(sandbox.path("server-events")).unwrap(),
+        format!(
+            "-p|{}\nlauncher\n-p0|{}\n-w|{}\n",
+            prefix.display(),
+            prefix.display(),
+            prefix.display()
+        )
+    );
+}
+
+#[test]
+fn wineserver_control_failure_does_not_complete_the_session() {
+    let sandbox = Sandbox::new();
+    let selected = sandbox.path("selected");
+    let prefix = sandbox.path("prefix");
+    let client_done = sandbox.path("client-done");
+    let waiting = sandbox.path("wineserver-waiting");
+    executable(&selected.join("wine"), "#!/bin/sh\nexit 0\n");
+    executable(
+        &selected.join("wineserver"),
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$1" >> "$HOME/server-events"
+if [ "$1" = "-p0" ] && [ ! -e "$HOME/reset-failed" ]; then
+    : > "$HOME/reset-failed"
+    exit 1
+fi
+if [ "$1" = "-w" ]; then
+    : > {waiting:?}
+    while [ ! -e {client_done:?} ]; do /bin/sleep 0.01; done
+fi
+"#,
+            waiting = waiting,
+            client_done = client_done
+        ),
+    );
+    register_wine_game(&sandbox, &selected.join("wine"), &prefix);
+
+    let mut command = sandbox.command(&["run", "demo"]);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let retried_and_waiting = wait_for_file(&waiting, Duration::from_secs(3));
+    if !retried_and_waiting {
+        fs::write(&client_done, "").unwrap();
+        let output = child.wait_with_output().unwrap();
+        panic!(
+            "Wine lifecycle did not retry persistence reset and wait: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "Drabi completed after a failed wineserver control command"
+    );
+    fs::write(&client_done, "").unwrap();
+
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let events = fs::read_to_string(sandbox.path("server-events")).unwrap();
+    assert_eq!(events.lines().filter(|line| *line == "-p0").count(), 2);
 }
 
 #[test]
@@ -973,6 +1183,7 @@ fn prevents_removing_a_managed_wine_runner_during_launch() {
         &runner,
         "#!/bin/sh\n/bin/touch \"$HOME/runner-started\"\nwhile [ ! -e \"$HOME/release-runner\" ]; do /bin/sleep 0.02; done\n",
     );
+    executable(&runner.with_file_name("wineserver"), "#!/bin/sh\nexit 0\n");
     let exe = sandbox.path("Game.exe");
     fs::write(&exe, "").unwrap();
     let prefix = sandbox.path("prefix");
@@ -1630,6 +1841,7 @@ fn launches_with_wine_and_uses_wine_prefix_tools_without_umu() {
             wine_log
         ),
     );
+    executable(&wine_root.join("bin/wineserver"), "#!/bin/sh\nexit 0\n");
     executable(
         &wine_root.join("bin/winetricks"),
         &format!(
@@ -1981,6 +2193,7 @@ mkdir -p "$WINEPREFIX/drive_c"
 printf 'WINE REGISTRY Version 2\n' > "$WINEPREFIX/system.reg"
 "#,
     );
+    executable(&wine_root.join("bin/wineserver"), "#!/bin/sh\nexit 0\n");
     sandbox.ok(&[
         "wine",
         "register",

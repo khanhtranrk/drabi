@@ -343,6 +343,10 @@ fn run_target(
         }
         return Ok(code);
     }
+    let wineserver = match &resolved_runner {
+        runner::ResolvedRunner::Wine(wine) => Some(wine.wineserver()?),
+        runner::ResolvedRunner::Proton(_) => None,
+    };
     if let Some(code) = interruption() {
         return Ok(code);
     }
@@ -368,18 +372,27 @@ fn run_target(
     }
 
     let started = std::time::Instant::now();
-    let status = command
-        .spawn()
-        .and_then(|mut child| {
-            lifecycle::note_launch(paths, id.as_deref());
-            child.wait()
-        })
-        .context(match selected_runtime {
-            Runtime::Umu => "Starting the managed UMU launcher",
-            Runtime::Wine => "Starting Wine",
-        });
-    let code = match status {
-        Ok(status) => status_code(status),
+    let outcome = if let Some(wineserver) = wineserver.as_deref() {
+        lifecycle::wait_wine(
+            &mut command,
+            wineserver,
+            || {
+                lifecycle::note_launch(paths, id.as_deref());
+            },
+            interruption,
+        )
+    } else {
+        command
+            .spawn()
+            .and_then(|mut child| {
+                lifecycle::note_launch(paths, id.as_deref());
+                child.wait()
+            })
+            .map(status_code)
+            .context("Starting the managed UMU launcher")
+    };
+    let code = match outcome {
+        Ok(code) => code,
         Err(error) => {
             if !lifecycle.pre_launch.is_empty() {
                 lifecycle::post_exit(&lifecycle, &command, 125);
