@@ -121,8 +121,8 @@ Commit as `fix: keep Wine operations on the leased prefix`.
 - Test: `tests/cli.rs`
 
 **Interfaces:**
-- Add `lifecycle::run_wine_managed(command: Command, wineserver: &Path, identity: PrefixIdentity, leases: Vec<File>, game_id: Option<&str>, interrupted: impl Fn() -> Option<i32>) -> Result<i32>`.
-- Extend `wait_wine_detached(fds: &[i32], wineserver: &Path, identity: PrefixIdentity, argv: &[OsString]) -> Result<i32>` so detached Wine also validates the transferred identity.
+- Add `lifecycle::run_wine_managed(command: &Command, wineserver: &Path, identity: PrefixIdentity, leases: Vec<File>, game_id: Option<&str>, interrupted: impl Fn() -> Option<i32>) -> Result<i32>`.
+- Extend `wait_wine_detached(fds: &[i32], wineserver: &Path, identity: PrefixIdentity, argv: &[OsString], on_start: impl FnOnce()) -> Result<i32>` so detached Wine also validates the transferred identity.
 - Extend hidden `__wait-wine` with an optional game ID; its worker calls `note_launch()` only after the Wine launcher starts.
 - Transfer the `PrefixIdentity` path and optional device/inode token with the worker arguments; never reconstruct identity from `WINEPREFIX` after the lease is transferred.
 - Keep `wait_wine()` as the worker-local lifecycle implementation.

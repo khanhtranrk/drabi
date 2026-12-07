@@ -83,6 +83,16 @@ enum Action {
         fds: Vec<i32>,
         #[arg(long)]
         wineserver: PathBuf,
+        #[arg(long)]
+        prefix_identity: PathBuf,
+        #[arg(long)]
+        prefix_device: Option<u64>,
+        #[arg(long)]
+        prefix_inode: Option<u64>,
+        #[arg(long)]
+        game_id: Option<String>,
+        #[arg(long)]
+        ready_fd: Option<i32>,
         #[arg(required = true, last = true)]
         argv: Vec<std::ffi::OsString>,
     },
@@ -340,10 +350,36 @@ fn execute(action: Action) -> Result<i32> {
     if let Action::WaitWine {
         fds,
         wineserver,
+        prefix_identity,
+        prefix_device,
+        prefix_inode,
+        game_id,
+        ready_fd,
         argv,
     } = action
     {
-        return lifecycle::wait_wine_detached(&fds, &wineserver, &argv);
+        ensure!(
+            prefix_device.is_some() == prefix_inode.is_some(),
+            "Incomplete transferred Wine prefix identity"
+        );
+        let identity = prefixes::PrefixIdentity::from_transfer(
+            prefix_identity,
+            prefix_device.zip(prefix_inode),
+        );
+        lifecycle::install_shutdown_handler()?;
+        let paths = if game_id.is_some() {
+            Some(Paths::load()?)
+        } else {
+            None
+        };
+        if let Some(fd) = ready_fd {
+            lifecycle::notify_worker_ready(fd)?;
+        }
+        return lifecycle::wait_wine_detached(&fds, &wineserver, identity, &argv, || {
+            if let Some(paths) = paths.as_ref() {
+                lifecycle::note_launch(paths, game_id.as_deref());
+            }
+        });
     }
     if let Action::Completions { shell } = action {
         clap_complete::generate(shell, &mut Cli::command(), "drabi", &mut io::stdout());

@@ -16,12 +16,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone)]
 pub(crate) struct PrefixIdentity {
     pub(crate) path: PathBuf,
     filesystem: Cell<Option<(u64, u64)>>,
 }
 
 impl PrefixIdentity {
+    pub(crate) fn from_transfer(path: PathBuf, filesystem: Option<(u64, u64)>) -> Self {
+        Self {
+            path,
+            filesystem: Cell::new(filesystem),
+        }
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
@@ -183,10 +191,7 @@ fn resolved_prefix_identity(mut candidate: PathBuf, prefix: &Path) -> Result<Pre
                             .with_context(|| format!("Inspecting {}", identity.display()));
                     }
                 };
-                return Ok(PrefixIdentity {
-                    path: identity,
-                    filesystem: Cell::new(filesystem),
-                });
+                return Ok(PrefixIdentity::from_transfer(identity, filesystem));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 match fs::symlink_metadata(&candidate) {
@@ -387,7 +392,7 @@ pub fn tool(
             Ok(first_failure)
         }
         runner::ResolvedRunner::Wine(wine) => {
-            let _runner_lease = crate::wine_releases::lease(paths, &wine.runner_path())?;
+            let runner_lease = crate::wine_releases::lease(paths, &wine.runner_path())?;
             prefix_lease.verify()?;
             let prefix = prefix_lease.path();
             launch::check_prefix(prefix)?;
@@ -403,11 +408,16 @@ pub fn tool(
                     let mut command = launch::wine_runtime_command(executable.as_os_str(), prefix);
                     command.env("WINE", &wine.executable).arg(verb);
                     command.env("WINEPREFIX", prefix);
-                    let code = lifecycle::wait_wine_with_identity(
-                        &mut command,
+                    let mut worker_leases = vec![prefix_lease.try_clone_file()?];
+                    if let Some(runner_lease) = &runner_lease {
+                        worker_leases.push(runner_lease.try_clone()?);
+                    }
+                    let code = lifecycle::run_wine_managed(
+                        &command,
                         &wineserver,
-                        prefix_lease.identity(),
-                        || {},
+                        prefix_lease.identity().clone(),
+                        worker_leases,
+                        None,
                         || None,
                     )?;
                     if code != 0 {
@@ -422,11 +432,16 @@ pub fn tool(
             let mut command = launch::wine_command(&wine, prefix);
             command.arg(tool.trim_end_matches(".exe")).args(verbs);
             command.env("WINEPREFIX", prefix);
-            lifecycle::wait_wine_with_identity(
-                &mut command,
+            let mut worker_leases = vec![prefix_lease.try_clone_file()?];
+            if let Some(runner_lease) = &runner_lease {
+                worker_leases.push(runner_lease.try_clone()?);
+            }
+            lifecycle::run_wine_managed(
+                &command,
                 &wineserver,
-                prefix_lease.identity(),
-                || {},
+                prefix_lease.identity().clone(),
+                worker_leases,
+                None,
                 || None,
             )
         }

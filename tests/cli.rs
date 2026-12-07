@@ -125,7 +125,7 @@ fn prepare_waiting_wine_game(sandbox: &Sandbox, prefix: &Path) {
             r#"#!/bin/sh
 if [ "$1" = "-w" ] && [ ! -e "$HOME/wineserver-waiting" ]; then
     : > {waiting:?}
-    while [ ! -e {client_done:?} ]; do /bin/sleep 0.01; done
+    while [ ! -e {client_done:?} ] && [ -d "$HOME" ]; do /bin/sleep 0.01; done
 fi
 "#,
             waiting = waiting,
@@ -143,7 +143,9 @@ fn launch_waiting_wine_game(sandbox: &Sandbox) -> std::process::Child {
         fs::write(&client_done, "").unwrap();
         let output = child.wait_with_output().unwrap();
         panic!(
-            "Wine lifecycle did not reach wineserver -w: {}",
+            "Wine lifecycle did not reach wineserver -w ({}): stdout={}, stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
     }
@@ -472,6 +474,61 @@ fi
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn managed_wine_worker_holds_prefix_lease_after_frontend_sigkill() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let sandbox = Sandbox::new();
+    let prefix = sandbox.path("prefix");
+    prepare_waiting_wine_game(&sandbox, &prefix);
+    let mut child = launch_waiting_wine_game(&sandbox);
+
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGKILL) },
+        0
+    );
+    assert!(child.wait().unwrap().signal() == Some(libc::SIGKILL));
+
+    let operation = sandbox.drabi(&[
+        "prefix",
+        "winecfg",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+    let lease_was_held = !operation.status.success()
+        && String::from_utf8_lossy(&operation.stderr).contains("already in use");
+    fs::write(sandbox.path("client-done"), "").unwrap();
+    assert!(
+        lease_was_held,
+        "prefix lease was released after front-end SIGKILL: {}",
+        String::from_utf8_lossy(&operation.stderr)
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let operation = sandbox.drabi(&[
+            "prefix",
+            "winecfg",
+            prefix.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            "selected",
+        ]);
+        if operation.status.success() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "surviving Wine worker did not release its lease after server shutdown: {}",
+            String::from_utf8_lossy(&operation.stderr)
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]

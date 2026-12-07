@@ -385,9 +385,10 @@ fn run_target(
         leases.push(active_prefix_lease.try_clone_file()?);
         let waiter = match &resolved_runner {
             runner::ResolvedRunner::Proton(_) => lifecycle::DetachedWaiter::Launcher,
-            runner::ResolvedRunner::Wine(wine) => {
-                lifecycle::DetachedWaiter::Wine(wine.wineserver()?)
-            }
+            runner::ResolvedRunner::Wine(wine) => lifecycle::DetachedWaiter::Wine {
+                wineserver: wine.wineserver()?,
+                identity: active_prefix_lease.identity().clone(),
+            },
         };
         let code = lifecycle::detach(paths, command, leases, waiter)?;
         if code == 0 {
@@ -432,14 +433,17 @@ fn run_target(
         let prefix_lease = held_prefix_lease
             .or(owned_prefix_lease.as_ref())
             .context("Missing the managed Wine prefix lease")?;
-        command.env("WINEPREFIX", prefix_lease.path());
-        lifecycle::wait_wine_with_identity(
-            &mut command,
+        let mut leases = Vec::new();
+        if let Some(runner_lease) = runner_lease.as_ref() {
+            leases.push(runner_lease.try_clone()?);
+        }
+        leases.push(prefix_lease.try_clone_file()?);
+        lifecycle::run_wine_managed(
+            &command,
             wineserver,
-            prefix_lease.identity(),
-            || {
-                lifecycle::note_launch(paths, id.as_deref());
-            },
+            prefix_lease.identity().clone(),
+            leases,
+            id.as_deref(),
             interruption,
         )
     } else {
@@ -607,7 +611,7 @@ fn create_prefix_at(
             }
         }
         runner::ResolvedRunner::Wine(wine) => {
-            let _runner_lease = crate::wine_releases::lease(paths, &wine.runner_path())?;
+            let runner_lease = crate::wine_releases::lease(paths, &wine.runner_path())?;
             let wineboot = wine
                 .helper("wineboot")
                 .context("No wineboot helper found for the selected Wine runner")?;
@@ -615,11 +619,16 @@ fn create_prefix_at(
             command.arg("--init");
             let wineserver = wine.wineserver()?;
             command.env("WINEPREFIX", prefix_lease.path());
-            let code = lifecycle::wait_wine_with_identity(
-                &mut command,
+            let mut worker_leases = vec![prefix_lease.try_clone_file()?];
+            if let Some(runner_lease) = runner_lease {
+                worker_leases.push(runner_lease.try_clone()?);
+            }
+            let code = lifecycle::run_wine_managed(
+                &command,
                 &wineserver,
-                prefix_lease.identity(),
-                || {},
+                prefix_lease.identity().clone(),
+                worker_leases,
+                None,
                 || None,
             )?;
             if code != 0 {
