@@ -966,7 +966,8 @@ fn managed_wine_signal_during_pre_launch_keeps_prefix_lease() {
     );
     assert!(
         server_wait_started,
-        "Drabi did not wait for wineserver after the hook completed"
+        "Drabi did not wait for wineserver after the hook completed: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.status.code(), Some(143));
     assert!(
