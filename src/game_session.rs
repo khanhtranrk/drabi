@@ -12,26 +12,10 @@ use std::{
     path::Path,
     path::PathBuf,
     process::Command,
-    sync::atomic::{AtomicI32, Ordering},
 };
 
-static STOP: AtomicI32 = AtomicI32::new(0);
-
-extern "C" fn request_stop(signal: libc::c_int) {
-    STOP.store(signal, Ordering::Relaxed);
-}
-
 fn handle_shutdown() -> Result<()> {
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        // The handler only stores the signal number in a lock-free atomic.
-        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-        action.sa_sigaction = request_stop as *const () as libc::sighandler_t;
-        action.sa_flags = libc::SA_RESTART;
-        if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } == -1 {
-            return Err(std::io::Error::last_os_error()).context("Installing shutdown handler");
-        }
-    }
-    Ok(())
+    lifecycle::install_shutdown_handler()
 }
 
 fn lease_path(paths: &Paths) -> std::path::PathBuf {
@@ -101,7 +85,12 @@ fn start_game(paths: &Paths, cli: &Path, path: &Path, id: &str) -> Result<i32> {
         .arg(id)
         .env_remove(crate::artwork::KEY_ENV);
     // The detached waiter owns the lock through UMU and post-exit cleanup.
-    lifecycle::detach(paths, command, Some(lease))
+    lifecycle::detach(
+        paths,
+        command,
+        vec![lease],
+        lifecycle::DetachedWaiter::Launcher,
+    )
 }
 
 pub fn run_game(paths: &Paths, id: &str) -> Result<i32> {
@@ -115,10 +104,7 @@ pub fn run_game(paths: &Paths, id: &str) -> Result<i32> {
             no_gamescope: true,
             ..Default::default()
         },
-        || {
-            let signal = STOP.load(Ordering::Relaxed);
-            (signal != 0).then_some(128 + signal)
-        },
+        lifecycle::shutdown_code,
     )?;
     if code != 0 {
         eprintln!("Managed game session {id:?} exited with status {code}");

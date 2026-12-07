@@ -75,6 +75,23 @@ impl WineRunner {
             .map(|directory| directory.join(name))
             .find(|candidate| runner::executable(candidate))
     }
+
+    pub fn wineserver(&self) -> Result<PathBuf> {
+        let directory = self
+            .helpers_dir
+            .as_deref()
+            .or_else(|| self.executable.parent())
+            .context("Cannot determine the selected Wine runner directory")?;
+        let wineserver = directory.join("wineserver");
+        ensure!(
+            runner::executable(&wineserver),
+            "Missing executable wineserver beside the selected Wine runner at {}",
+            wineserver.display()
+        );
+        wineserver
+            .canonicalize()
+            .with_context(|| format!("Resolving selected wineserver at {}", wineserver.display()))
+    }
 }
 
 pub fn scan_managed(paths: &Paths) -> Result<BTreeMap<String, PathBuf>> {

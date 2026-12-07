@@ -1,0 +1,254 @@
+{
+  ".github/workflows/release.yml": {
+    "mtime": 1796633567.3891351,
+    "seen": 1796636307.0085287,
+    "ast_hash": "13d3cd1a16d02d52b0d409e9d2c523c8",
+    "semantic_hash": ""
+  },
+  "Cargo.toml": {
+    "mtime": 1796633567.3918855,
+    "seen": 1796636307.0085368,
+    "ast_hash": "f2c246e42db34bfa6f8ffbdad5d393a6",
+    "semantic_hash": ""
+  },
+  "install.sh": {
+    "mtime": 1796633567.3947623,
+    "seen": 1796636307.0085413,
+    "ast_hash": "497cc5151f152571cf5f981e64d21217",
+    "semantic_hash": ""
+  },
+  "src/artwork.rs": {
+    "mtime": 1796633567.3947623,
+    "seen": 1796636307.008544,
+    "ast_hash": "3a7439e246beb21acfda96bf42f5ecac",
+    "semantic_hash": ""
+  },
+  "src/config.rs": {
+    "mtime": 1796633567.3949556,
+    "seen": 1796636307.0085459,
+    "ast_hash": "602913d9ba26cfb93185f102a01eefb6",
+    "semantic_hash": ""
+  },
+  "src/desktop.rs": {
+    "mtime": 1796633567.3949556,
+    "seen": 1796636307.0085475,
+    "ast_hash": "41b8f770d21cca21f0d3663615e581ba",
+    "semantic_hash": ""
+  },
+  "src/game_session.rs": {
+    "mtime": 1796641096.6136692,
+    "seen": 1796641854.3347359,
+    "ast_hash": "a04e3dc03da7ec9e3220408bf9e45a12",
+    "semantic_hash": ""
+  },
+  "src/installation.rs": {
+    "mtime": 1796644467.642962,
+    "seen": 1796645574.450714,
+    "ast_hash": "6b36f5270eb20d9d3307a9a9a4ebe22c",
+    "semantic_hash": ""
+  },
+  "src/installation/discovery.rs": {
+    "mtime": 1796633567.3949556,
+    "seen": 1796636307.008553,
+    "ast_hash": "ef17526d4a7bacf7de85e89883f4dc41",
+    "semantic_hash": ""
+  },
+  "src/launch.rs": {
+    "mtime": 1796662806.4261868,
+    "seen": 1796663082.2747753,
+    "ast_hash": "323cdd889157ede397a8b406d179919a",
+    "semantic_hash": ""
+  },
+  "src/lifecycle.rs": {
+    "mtime": 1796663027.9534352,
+    "seen": 1796663082.2747774,
+    "ast_hash": "94ebdd29dca5796e0bc2ca61a9322461",
+    "semantic_hash": ""
+  },
+  "src/main.rs": {
+    "mtime": 1796663036.00534,
+    "seen": 1796663082.2747786,
+    "ast_hash": "cc4c8d164d1ff79e9409351aeff14221",
+    "semantic_hash": ""
+  },
+  "src/output.rs": {
+    "mtime": 1796633567.3958855,
+    "seen": 1796636307.0085602,
+    "ast_hash": "ff627a22238c2291af5936d34905e5b4",
+    "semantic_hash": ""
+  },
+  "src/performance.rs": {
+    "mtime": 1796633567.3958855,
+    "seen": 1796636307.0085618,
+    "ast_hash": "b1c45ecb340f26e84e4f15cbc6bee7b5",
+    "semantic_hash": ""
+  },
+  "src/prefixes.rs": {
+    "mtime": 1796645533.7397459,
+    "seen": 1796645574.4507449,
+    "ast_hash": "94d2ccc84dc8ccabf9a18fb4d9f1997e",
+    "semantic_hash": ""
+  },
+  "src/releases.rs": {
+    "mtime": 1796633567.3968854,
+    "seen": 1796636307.0085652,
+    "ast_hash": "8e7bb801b2744f369c19c8b75017375e",
+    "semantic_hash": ""
+  },
+  "src/runner.rs": {
+    "mtime": 1796633567.3968854,
+    "seen": 1796636307.008567,
+    "ast_hash": "06c9939bec55f5c8aadbf62627d84f31",
+    "semantic_hash": ""
+  },
+  "src/runtime.rs": {
+    "mtime": 1796633567.3968854,
+    "seen": 1796636307.008569,
+    "ast_hash": "aa12075edccae610c0f278af240164e7",
+    "semantic_hash": ""
+  },
+  "src/wine_releases.rs": {
+    "mtime": 1796633567.3978856,
+    "seen": 1796636307.008571,
+    "ast_hash": "4950ae65d27538fb1ed057a99776141b",
+    "semantic_hash": ""
+  },
+  "src/wine_runner.rs": {
+    "mtime": 1796634834.13017,
+    "seen": 1796636307.0085723,
+    "ast_hash": "ef33e30b502316b39cb777d41e54a482",
+    "semantic_hash": ""
+  },
+  "tests/cli.rs": {
+    "mtime": 1796662806.4841862,
+    "seen": 1796663082.2747908,
+    "ast_hash": "e0bca62e8de9aadf0948e99bfeeea09a",
+    "semantic_hash": ""
+  },
+  "tests/distribution.py": {
+    "mtime": 1796633567.3989859,
+    "seen": 1796636307.0085762,
+    "ast_hash": "434ddc41f772c1586a2177c7ebc4bb5f",
+    "semantic_hash": ""
+  },
+  "uninstall.sh": {
+    "mtime": 1796633567.3989859,
+    "seen": 1796636307.0085795,
+    "ast_hash": "931f83d33837fbfb78c777b325101aa8",
+    "semantic_hash": ""
+  },
+  "AGENTS.md": {
+    "mtime": 1796633567.3898854,
+    "seen": 1796636307.0085824,
+    "ast_hash": "fc29477ceed4709d94ae317df9591f6c",
+    "semantic_hash": ""
+  },
+  "CONTRIBUTING.md": {
+    "mtime": 1796633567.3898854,
+    "seen": 1796636307.008585,
+    "ast_hash": "1ed58c4c76883bad582cd8d840e5f418",
+    "semantic_hash": ""
+  },
+  "README.md": {
+    "mtime": 1796633567.3918855,
+    "seen": 1796636307.0085876,
+    "ast_hash": "6f269b4e7aeced4659fab3fa8ff55270",
+    "semantic_hash": ""
+  },
+  "docs/context.md": {
+    "mtime": 1796662767.8733673,
+    "seen": 1796663082.2747986,
+    "ast_hash": "07365b0d1b35c6b39595804d8559dcda",
+    "semantic_hash": ""
+  },
+  "docs/decisions/0001-delegate-runtime-to-umu.md": {
+    "mtime": 1796633567.3928666,
+    "seen": 1796636307.0085936,
+    "ast_hash": "747dcdd8fd2576c2c9542f63a4884871",
+    "semantic_hash": ""
+  },
+  "docs/decisions/0002-support-wine-runtime.md": {
+    "mtime": 1796633567.3929486,
+    "seen": 1796636307.0085967,
+    "ast_hash": "bf2af0a3fb3bab9c6c34507780e0841d",
+    "semantic_hash": ""
+  },
+  "docs/decisions/0003-wait-for-managed-wine-lifecycle.md": {
+    "mtime": 1796662767.8732383,
+    "seen": 1796663082.274803,
+    "ast_hash": "4e296b9a906d3d461a0385b882c5c6f7",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-12-06-wine-runtime-support.md": {
+    "mtime": 1796633567.393292,
+    "seen": 1796636307.0086005,
+    "ast_hash": "19c6e4a857aafc7ed777763040f0549a",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-12-06-wine-runtime-design.md": {
+    "mtime": 1796633567.3938854,
+    "seen": 1796636307.0086036,
+    "ast_hash": "ac5fa1198834cd43d40f72d29deab56f",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-12-07-wine-managed-lifecycle-design.md": {
+    "mtime": 1796638156.21381,
+    "seen": 1796638187.2531722,
+    "ast_hash": "e52558ab9bcc537b29903f094f364ee4",
+    "semantic_hash": ""
+  },
+  "docs/user-guide.md": {
+    "mtime": 1796662767.873572,
+    "seen": 1796663082.2748199,
+    "ast_hash": "ca0db696091aa4011df232bafe21acb0",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-12-07-wine-lifecycle-hardening.md": {
+    "mtime": 1796640665.355065,
+    "seen": 1796641854.3348494,
+    "ast_hash": "d55428ac8e3e079213980a36bbc30c43",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-12-07-wine-lifecycle-hardening-design.md": {
+    "mtime": 1796640668.8099742,
+    "seen": 1796641854.3348582,
+    "ast_hash": "a267cbfa696e235409c2882bdcbe53ec",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-12-07-wine-prefix-identity-supervision.md": {
+    "mtime": 1796645826.8609571,
+    "seen": 1796645858.0957856,
+    "ast_hash": "a8b196f83d0f146cd595e1cfb2bc1b0f",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-12-07-wine-prefix-identity-supervision-design.md": {
+    "mtime": 1796643238.3449583,
+    "seen": 1796645574.4508357,
+    "ast_hash": "a58f8b3bc7014cdc5ff2e839a6a86475",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-12-07-wine-worker-handshake-and-recovery.md": {
+    "mtime": 1796653886.3678327,
+    "seen": 1796653911.843913,
+    "ast_hash": "694acda0b2572d5ab8d099fffa16c15c",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-12-07-wine-worker-handshake-and-recovery-design.md": {
+    "mtime": 1796653049.4039779,
+    "seen": 1796653841.1817229,
+    "ast_hash": "a5c60605723f61c6c6832c158cc454ee",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-12-07-managed-wine-persistence-at-startup.md": {
+    "mtime": 1796659549.4067066,
+    "seen": 1796660866.222108,
+    "ast_hash": "328554f32dd66413aefb465531e73f91",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-12-07-wine-persistence-at-startup-design.md": {
+    "mtime": 1796659549.4057064,
+    "seen": 1796660866.2221177,
+    "ast_hash": "370c6f34bd73210773fe8fe149c01f4f",
+    "semantic_hash": ""
+  }
+}
