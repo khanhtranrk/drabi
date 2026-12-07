@@ -2,13 +2,85 @@ use crate::{
     config::{Paths, Runtime, atomic_write},
     launch, output, releases, runner, runtime,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
-    fs,
+    fs::{self, File},
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
 };
+
+pub struct PrefixLease {
+    _lock: File,
+}
+
+pub fn lease(paths: &Paths, prefix: &Path) -> Result<PrefixLease> {
+    let identity = prefix_identity(paths, prefix)?;
+    let mut hash = Sha256::new();
+    hash.update(identity.as_os_str().as_bytes());
+    let directory = paths.data.join("prefix-leases");
+    fs::create_dir_all(&directory)?;
+    let lock_path = directory.join(format!("{:x}.lock", hash.finalize()));
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(lock_path)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(PrefixLease { _lock: lock }),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            bail!(
+                "Wine prefix {} is already in use by another Drabi operation",
+                prefix.display()
+            )
+        }
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+fn prefix_identity(paths: &Paths, prefix: &Path) -> Result<PathBuf> {
+    let mut candidate = paths.absolute(prefix)?;
+    let mut suffix = Vec::new();
+    loop {
+        match fs::canonicalize(&candidate) {
+            Ok(mut identity) => {
+                for component in suffix.into_iter().rev() {
+                    if component == ".." {
+                        identity.pop();
+                    } else if component != "." {
+                        identity.push(component);
+                    }
+                }
+                return Ok(identity);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let component = candidate
+                    .components()
+                    .next_back()
+                    .context("Cannot normalize the Wine prefix path")?;
+                match component {
+                    std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                        return Err(error.into());
+                    }
+                    std::path::Component::CurDir => suffix.push(".".into()),
+                    std::path::Component::ParentDir => suffix.push("..".into()),
+                    std::path::Component::Normal(name) => suffix.push(name.to_owned()),
+                }
+                ensure!(
+                    candidate.pop(),
+                    "Cannot find an existing ancestor for Wine prefix {}",
+                    prefix.display()
+                );
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
 
 #[derive(Default, Deserialize, Serialize)]
 struct Registry {
@@ -195,5 +267,58 @@ pub fn tool(
             command.arg(tool.trim_end_matches(".exe")).args(verbs);
             launch::exit_code_for_runtime(command, Runtime::Wine)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(root: &Path) -> Paths {
+        Paths {
+            config: root.join("config"),
+            data: root.join("data"),
+            home: root.to_owned(),
+        }
+    }
+
+    #[test]
+    fn prefix_lease_coalesces_canonical_aliases() {
+        use std::os::unix::fs::symlink;
+
+        let sandbox = tempfile::tempdir().unwrap();
+        let prefix = sandbox.path().join("prefix");
+        fs::create_dir(&prefix).unwrap();
+        let alias = sandbox.path().join("alias");
+        symlink(&prefix, &alias).unwrap();
+
+        let paths = paths(sandbox.path());
+        let _owner = lease(&paths, &prefix).unwrap();
+        assert!(lease(&paths, &alias).is_err());
+    }
+
+    #[test]
+    fn prefix_lease_normalizes_not_yet_created_paths() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let parent = sandbox.path().join("parent");
+        fs::create_dir(&parent).unwrap();
+        let paths = paths(sandbox.path());
+        let requested = parent.join("missing/../created");
+        let normalized = parent.join("created");
+
+        let _owner = lease(&paths, &requested).unwrap();
+        assert!(lease(&paths, &normalized).is_err());
+    }
+
+    #[test]
+    fn prefix_lease_rejects_a_second_owner() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let paths = paths(sandbox.path());
+        let prefix = sandbox.path().join("prefix");
+
+        let owner = lease(&paths, &prefix).unwrap();
+        assert!(lease(&paths, &prefix).is_err());
+        drop(owner);
+        assert!(lease(&paths, &prefix).is_ok());
     }
 }
