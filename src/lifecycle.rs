@@ -15,6 +15,7 @@ use std::{
 };
 
 static STOP: AtomicI32 = AtomicI32::new(0);
+const WINE_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 
 extern "C" fn request_stop(signal: libc::c_int) {
     STOP.store(signal, Ordering::Relaxed);
@@ -390,11 +391,41 @@ pub fn wait_wine(
     on_start: impl FnOnce(),
     interrupted: impl Fn() -> Option<i32>,
 ) -> Result<i32> {
+    wait_wine_with_timeout(
+        command,
+        wineserver,
+        identity,
+        on_start,
+        interrupted,
+        WINE_CONTROL_TIMEOUT,
+        Duration::from_secs(1),
+    )
+}
+
+fn wait_wine_with_timeout(
+    command: &mut Command,
+    wineserver: &Path,
+    identity: &crate::prefixes::PrefixIdentity,
+    on_start: impl FnOnce(),
+    interrupted: impl Fn() -> Option<i32>,
+    control_timeout: Duration,
+    retry_delay: Duration,
+) -> Result<i32> {
     command.env("WINESERVER", wineserver);
     install_shutdown_handler()?;
     identity.verify_or_pin_created()?;
-    run_wineserver(command, wineserver, "-p")
-        .context("Starting the selected Wine server persistently")?;
+    loop {
+        match run_wineserver(command, wineserver, "-p", control_timeout) {
+            Ok(()) => break,
+            Err(error) if error.downcast_ref::<WineserverTimeout>().is_some() => {
+                eprintln!("warning: wineserver -p timed out; retrying: {error:#}");
+                thread::sleep(retry_delay);
+            }
+            Err(error) => {
+                return Err(error).context("Starting the selected Wine server persistently");
+            }
+        }
+    }
     identity.verify_or_pin_created()?;
     command.process_group(0);
 
@@ -419,30 +450,30 @@ pub fn wait_wine(
             thread::sleep(Duration::from_secs(1));
             continue;
         }
-        if let Err(error) = run_wineserver(command, wineserver, "-p0") {
+        if let Err(error) = run_wineserver(command, wineserver, "-p0", control_timeout) {
             eprintln!("warning: could not reset Wine server persistence: {error:#}");
-            thread::sleep(Duration::from_secs(1));
+            thread::sleep(retry_delay);
             continue;
         }
         if let Err(error) = identity.verify() {
             eprintln!("warning: leased Wine prefix changed during cleanup: {error:#}");
-            thread::sleep(Duration::from_secs(1));
+            thread::sleep(retry_delay);
             continue;
         }
-        match run_wineserver(command, wineserver, "-w") {
+        match run_wineserver(command, wineserver, "-w", control_timeout) {
             Ok(()) => {
                 if let Err(error) = identity.verify() {
                     eprintln!(
                         "warning: leased Wine prefix changed during shutdown confirmation: {error:#}"
                     );
-                    thread::sleep(Duration::from_secs(1));
+                    thread::sleep(retry_delay);
                     continue;
                 }
                 break;
             }
             Err(error) => {
                 eprintln!("warning: could not confirm Wine server shutdown: {error:#}");
-                thread::sleep(Duration::from_secs(1));
+                thread::sleep(retry_delay);
             }
         }
     }
@@ -523,7 +554,25 @@ fn signal_process_group(pid: u32, signal: libc::c_int) -> Result<()> {
     Ok(())
 }
 
-fn run_wineserver(launch: &Command, wineserver: &std::path::Path, argument: &str) -> Result<()> {
+#[derive(Debug)]
+struct WineserverTimeout {
+    argument: String,
+}
+
+impl std::fmt::Display for WineserverTimeout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "wineserver {} timed out", self.argument)
+    }
+}
+
+impl std::error::Error for WineserverTimeout {}
+
+fn run_wineserver(
+    launch: &Command,
+    wineserver: &Path,
+    argument: &str,
+    timeout: Duration,
+) -> Result<()> {
     let mut command = Command::new(wineserver);
     command.arg(argument).process_group(0);
     if let Some(directory) = launch.get_current_dir() {
@@ -539,14 +588,48 @@ fn run_wineserver(launch: &Command, wineserver: &std::path::Path, argument: &str
             }
         }
     }
-    let status = command
-        .status()
+    let mut child = command
+        .spawn()
         .with_context(|| format!("Starting wineserver {argument}"))?;
-    anyhow::ensure!(
-        status.success(),
-        "wineserver {argument} exited with {status}"
-    );
-    Ok(())
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                anyhow::ensure!(
+                    status.success(),
+                    "wineserver {argument} exited with {status}"
+                );
+                return Ok(());
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let _ = signal_process_group(child.id(), libc::SIGKILL);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error).context("Checking wineserver control status");
+            }
+        }
+        if Instant::now() >= deadline {
+            if let Err(error) = signal_process_group(child.id(), libc::SIGKILL) {
+                let _ = child.kill();
+                child
+                    .wait()
+                    .context("Reaping wineserver control after group termination failed")?;
+                return Err(error)
+                    .context("Terminating timed out wineserver control process group");
+            }
+            child
+                .wait()
+                .context("Reaping timed out wineserver control process")?;
+            return Err(WineserverTimeout {
+                argument: argument.to_owned(),
+            }
+            .into());
+        }
+        thread::sleep(
+            Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())),
+        );
+    }
 }
 
 pub fn run_hook(
@@ -593,6 +676,132 @@ pub fn post_exit(lifecycle: &Lifecycle, game: &Command, code: i32) {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    fn executable(path: &Path, body: &str) {
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn wine_identity(sandbox: &Path) -> crate::prefixes::PrefixIdentity {
+        crate::prefixes::PrefixIdentity::from_transfer(sandbox.join("prefix"), None)
+    }
+
+    #[test]
+    fn wineserver_startup_timeout_retries_before_launch() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let wineserver = sandbox.path().join("wineserver");
+        let launcher = sandbox.path().join("wine");
+        executable(
+            &wineserver,
+            r#"#!/bin/sh
+printf '%s\n' "$1" >> "$HOME/events"
+if [ "$1" = "-p" ]; then
+    count=$(cat "$HOME/p-count" 2>/dev/null || echo 0)
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$HOME/p-count"
+    if [ "$count" = 1 ]; then /bin/sleep 10; fi
+fi
+"#,
+        );
+        executable(
+            &launcher,
+            "#!/bin/sh\nprintf 'launcher\\n' >> \"$HOME/events\"\nexit 0\n",
+        );
+        let mut command = Command::new(launcher);
+        command.env("HOME", sandbox.path());
+
+        wait_wine_with_timeout(
+            &mut command,
+            &wineserver,
+            &wine_identity(sandbox.path()),
+            || {},
+            || None,
+            Duration::from_millis(30),
+            Duration::from_millis(10),
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(sandbox.path().join("events")).unwrap(),
+            "-p\n-p\nlauncher\n-p0\n-w\n"
+        );
+    }
+
+    #[test]
+    fn wineserver_reset_timeout_retries_while_retaining_lifecycle() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let wineserver = sandbox.path().join("wineserver");
+        let launcher = sandbox.path().join("wine");
+        executable(
+            &wineserver,
+            r#"#!/bin/sh
+printf '%s\n' "$1" >> "$HOME/events"
+if [ "$1" = "-p0" ]; then
+    count=$(cat "$HOME/p0-count" 2>/dev/null || echo 0)
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$HOME/p0-count"
+    if [ "$count" = 1 ]; then /bin/sleep 10; fi
+fi
+"#,
+        );
+        executable(&launcher, "#!/bin/sh\nexit 0\n");
+        let mut command = Command::new(launcher);
+        command.env("HOME", sandbox.path());
+
+        wait_wine_with_timeout(
+            &mut command,
+            &wineserver,
+            &wine_identity(sandbox.path()),
+            || {},
+            || None,
+            Duration::from_millis(30),
+            Duration::from_millis(10),
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(sandbox.path().join("events")).unwrap(),
+            "-p\n-p0\n-p0\n-w\n"
+        );
+    }
+
+    #[test]
+    fn wineserver_wait_timeout_retries_without_completing_session() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let wineserver = sandbox.path().join("wineserver");
+        let launcher = sandbox.path().join("wine");
+        executable(
+            &wineserver,
+            r#"#!/bin/sh
+printf '%s\n' "$1" >> "$HOME/events"
+if [ "$1" = "-w" ]; then
+    count=$(cat "$HOME/w-count" 2>/dev/null || echo 0)
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$HOME/w-count"
+    if [ "$count" = 1 ]; then /bin/sleep 10; fi
+fi
+"#,
+        );
+        executable(&launcher, "#!/bin/sh\nexit 0\n");
+        let mut command = Command::new(launcher);
+        command.env("HOME", sandbox.path());
+
+        wait_wine_with_timeout(
+            &mut command,
+            &wineserver,
+            &wine_identity(sandbox.path()),
+            || {},
+            || None,
+            Duration::from_millis(30),
+            Duration::from_millis(10),
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(sandbox.path().join("events")).unwrap(),
+            "-p\n-p0\n-w\n-p0\n-w\n"
+        );
+    }
 
     #[test]
     fn failed_wine_launcher_spawn_still_waits_for_server_shutdown() {
