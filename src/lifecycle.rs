@@ -10,7 +10,7 @@ use std::{
     process::{Command, ExitStatus, Stdio},
     sync::atomic::{AtomicI32, Ordering},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 static STOP: AtomicI32 = AtomicI32::new(0);
@@ -270,6 +270,7 @@ pub fn wait_wine(
     install_shutdown_handler()?;
     run_wineserver(command, wineserver, "-p")
         .context("Starting the selected Wine server persistently")?;
+    command.process_group(0);
 
     let interrupted_before_start = interrupted().or_else(shutdown_code);
     let launched = if interrupted_before_start.is_some() {
@@ -278,10 +279,7 @@ pub fn wait_wine(
         match command.spawn() {
             Ok(mut child) => {
                 on_start();
-                child
-                    .wait()
-                    .context("Waiting for the Wine launcher")
-                    .map(Some)
+                wait_wine_launcher(&mut child, &interrupted).map(Some)
             }
             Err(error) => Err(error).context("Starting Wine"),
         }
@@ -305,13 +303,77 @@ pub fn wait_wine(
     let Some(status) = launched? else {
         return interrupted_before_start.context("Wine launch was interrupted without a signal");
     };
-    use std::os::unix::process::ExitStatusExt;
-    if status.signal().is_some() {
-        return Ok(crate::launch::status_code(status));
-    }
-    Ok(interrupted()
-        .or_else(shutdown_code)
+    let (status, interruption) = status;
+    Ok(interruption
+        .or_else(|| interrupted().or_else(shutdown_code))
         .unwrap_or_else(|| crate::launch::status_code(status)))
+}
+
+fn wait_wine_launcher(
+    child: &mut std::process::Child,
+    interrupted: &impl Fn() -> Option<i32>,
+) -> Result<(ExitStatus, Option<i32>)> {
+    let mut interruption = None;
+    let mut escalation_deadline = None;
+    let mut escalated = false;
+    let mut signal_error = None;
+
+    loop {
+        let status = match child.try_wait() {
+            Ok(status) => status,
+            Err(error) => {
+                let _ = signal_process_group(child.id(), libc::SIGKILL);
+                let _ = child.kill();
+                child
+                    .wait()
+                    .context("Waiting for the Wine launcher after status polling failed")?;
+                return Err(error).context("Checking the Wine launcher status");
+            }
+        };
+        if let Some(status) = status {
+            if let Some(error) = signal_error {
+                return Err(error);
+            }
+            if interruption.is_none() {
+                interruption = interrupted().or_else(shutdown_code);
+            }
+            return Ok((status, interruption));
+        }
+
+        if interruption.is_none()
+            && let Some(code) = interrupted().or_else(shutdown_code)
+        {
+            interruption = Some(code);
+            escalation_deadline = Some(Instant::now() + Duration::from_secs(5));
+            let signal = code.saturating_sub(128) as libc::c_int;
+            if let Err(error) = signal_process_group(child.id(), signal) {
+                signal_error = Some(error.context("Forwarding shutdown signal to Wine launcher"));
+                let _ = signal_process_group(child.id(), libc::SIGKILL);
+                let _ = child.kill();
+                escalated = true;
+            }
+        }
+
+        if !escalated && escalation_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            if let Err(error) = signal_process_group(child.id(), libc::SIGKILL) {
+                signal_error = Some(error.context("Escalating shutdown of Wine launcher"));
+                let _ = child.kill();
+            }
+            escalated = true;
+        }
+
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn signal_process_group(pid: u32, signal: libc::c_int) -> Result<()> {
+    if unsafe { libc::kill(-(pid as libc::pid_t), signal) } == -1 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error).context("Sending signal to Wine launcher process group");
+        }
+    }
+    Ok(())
 }
 
 fn run_wineserver(launch: &Command, wineserver: &std::path::Path, argument: &str) -> Result<()> {

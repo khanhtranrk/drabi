@@ -98,6 +98,22 @@ fn wait_for_file(path: &Path, timeout: Duration) -> bool {
     path.exists()
 }
 
+fn wait_for_child(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn prepare_waiting_wine_game(sandbox: &Sandbox, prefix: &Path) {
     let selected = sandbox.path("selected");
     let waiting = sandbox.path("wineserver-waiting");
@@ -529,6 +545,76 @@ fn managed_wine_signal_waits_for_runtime() {
 
     fs::write(sandbox.path("client-done"), "").unwrap();
     let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(143));
+    assert!(stayed_alive, "Drabi exited before the Wine server");
+    assert!(hook_delayed, "post_exit ran before the Wine server ended");
+    assert!(!operation.status.success());
+    assert!(String::from_utf8_lossy(&operation.stderr).contains("already in use"));
+    assert_eq!(
+        fs::read_to_string(sandbox.path("hook-done")).unwrap(),
+        "143"
+    );
+}
+
+#[test]
+fn managed_wine_signal_escalates_unresponsive_launcher_but_waits_for_server() {
+    let sandbox = Sandbox::new();
+    let prefix = sandbox.path("prefix");
+    prepare_waiting_wine_game(&sandbox, &prefix);
+    add_post_exit_hook(&sandbox);
+    let launcher_pid = sandbox.path("launcher-pid");
+    executable(
+        &sandbox.path("selected/wine"),
+        &format!(
+            "#!/bin/sh\ntrap '' TERM\nprintf '%s' \"$$\" > {launcher_pid:?}\nwhile :; do /bin/sleep 0.01; done\n",
+            launcher_pid = launcher_pid
+        ),
+    );
+
+    let mut child = sandbox.command(&["run", "demo"]).spawn().unwrap();
+    let launcher_started = wait_for_file(&launcher_pid, Duration::from_secs(3));
+    if !launcher_started {
+        let _ = child.kill();
+        let output = child.wait().unwrap();
+        panic!("Wine launcher did not start (Drabi exited with {output})");
+    }
+
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    let server_waiting = wait_for_file(&sandbox.path("wineserver-waiting"), Duration::from_secs(8));
+    if !server_waiting {
+        let pid = fs::read_to_string(&launcher_pid).unwrap().parse().unwrap();
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+        fs::write(sandbox.path("client-done"), "").unwrap();
+        if wait_for_child(&mut child, Duration::from_secs(3)).is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        panic!("Wine launcher was not escalated after shutdown signal");
+    }
+
+    let stayed_alive = child.try_wait().unwrap().is_none();
+    let hook_delayed = !sandbox.path("hook-done").exists();
+    let operation = sandbox.drabi(&[
+        "prefix",
+        "winecfg",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+
+    fs::write(sandbox.path("client-done"), "").unwrap();
+    let Some(status) = wait_for_child(&mut child, Duration::from_secs(3)) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("Drabi did not exit after wineserver shutdown");
+    };
     assert_eq!(status.code(), Some(143));
     assert!(stayed_alive, "Drabi exited before the Wine server");
     assert!(hook_delayed, "post_exit ran before the Wine server ended");
