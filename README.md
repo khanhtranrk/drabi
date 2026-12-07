@@ -4,7 +4,7 @@ drabi is a Linux command-line launcher for Windows games and installers. Choose 
 
 ## Install on Linux
 
-Release binaries support x86-64 and AArch64 (ARM64) on Linux with GNU libc 2.35 or newer. Ubuntu 22.04 and compatible newer distributions can use these binaries. The scripts use standard Linux command-line tools and install into `~/.local/bin` as your user.
+Release binaries support x86-64 and AArch64 (ARM64) on Linux with GNU libc 2.35 or newer. Ubuntu 22.04 and compatible newer distributions can use these binaries. The installer verifies the release as your user and installs the executable to `/usr/bin/drabi`, requesting `sudo` for that file operation. Configuration and game data remain in your user's XDG directories.
 
 ### Installation and updates
 
@@ -14,7 +14,7 @@ Install or update to the latest stable release with the same command:
 curl -fsSL https://raw.githubusercontent.com/khanhtranrk/drabi/master/install.sh | sh
 ```
 
-It verifies SHA-256 before atomically replacing any installed binary. Run the same installer again to update **Drabi itself**. The `drabi update` subcommand updates UMU Launcher.
+It verifies SHA-256 before atomically replacing the binary. Run the same installer again to update **Drabi itself**. The `drabi update` subcommand updates UMU Launcher. Run the script without `sudo`; it asks for privilege only when writing to `/usr/bin`.
 
 ### Uninstall
 
@@ -23,6 +23,8 @@ Remove the executable with:
 ```sh
 curl -fsSL https://raw.githubusercontent.com/khanhtranrk/drabi/master/uninstall.sh | sh
 ```
+
+The uninstaller requests `sudo` to remove `/usr/bin/drabi`. Run it as your user, without `sudo`, so `--purge` uses the correct user's configuration and data directories.
 
 To remove Drabi's generated configuration and data as well, run the following and type `yes` at the terminal prompt:
 
@@ -46,8 +48,7 @@ From the download directory, verify the binary before installation. This example
 ```sh
 asset=drabi-x86_64-unknown-linux-gnu
 awk -v asset="$asset" '$2 == asset' SHA256SUMS | sha256sum --check &&
-  mkdir -p "$HOME/.local/bin" &&
-  install -m 0755 "$asset" "$HOME/.local/bin/drabi"
+  sudo install -m 0755 "$asset" /usr/bin/drabi
 ```
 
 ## Quick start

@@ -72,7 +72,8 @@ def test_distribution(release_binary=None):
     with tempfile.TemporaryDirectory(prefix="drabi-distribution-") as directory:
         base = pathlib.Path(directory)
         home, tools, release = (base / name for name in ("home", "tools", "release"))
-        for path in (home, tools, release):
+        bin_dir = base / "system-bin"
+        for path in (home, tools, release, bin_dir):
             path.mkdir()
         env = os.environ | {
             "HOME": str(home),
@@ -81,11 +82,13 @@ def test_distribution(release_binary=None):
             "PATH": f"{tools}:/usr/bin:/bin",
             "FIXTURE_RELEASE": str(release),
             "FIXTURE_LATEST": LATEST,
+            "DRABI_BIN_DIR": str(bin_dir),
         }
         executable(
             tools / "uname",
             '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo "${FIXTURE_ARCH:-x86_64}";; esac\n',
         )
+        executable(tools / "id", '#!/bin/sh\n[ "${FIXTURE_ROOT:-0}" = 1 ] && { echo 0; exit; }\nexec /usr/bin/id "$@"\n')
         executable(
             tools / "gh",
             """#!/bin/sh
@@ -123,7 +126,7 @@ case "$previous" in
 esac
 """,
         )
-        binary = home / ".local/bin/drabi"
+        binary = bin_dir / "drabi"
 
         def prepare(version, asset=ASSET):
             payload = f"#!/bin/sh\nprintf '%s\\n' '{version}'\n"
@@ -139,7 +142,12 @@ esac
         result = run("install.sh", env)
         assert result.returncode == 0, result.stderr
         installed("first")
+        assert binary.stat().st_mode & 0o777 == 0o755
         original_inode = binary.stat().st_ino
+
+        result = run("install.sh", env | {"FIXTURE_ROOT": "1", "SUDO_USER": "tester"})
+        assert result.returncode != 0 and "without sudo" in result.stderr
+        installed("first")
 
         prepare("second")
         result = run("install.sh", env)
@@ -191,6 +199,9 @@ esac
 
         result = run("install.sh", env | {"FIXTURE_ARCH": "aarch64", "FIXTURE_AUTH": "1"})
         assert result.returncode == 0, result.stderr
+        result = run("uninstall.sh", env | {"FIXTURE_ROOT": "1", "SUDO_USER": "tester"}, "--purge")
+        assert result.returncode != 0 and "without sudo" in result.stderr
+        assert binary.exists() and config.exists() and app_data.exists()
         assert run("uninstall.sh", env, "--purge").returncode != 0
         assert binary.exists()
         assert confirm_purge(env, "no") != 0

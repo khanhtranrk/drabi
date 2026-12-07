@@ -1,17 +1,17 @@
 # Graph Report - fix-16-wine-managed-lifecycle  (2026-12-08)
 
 ## Corpus Check
-- 42 files · ~51,995 words
+- 42 files · ~52,335 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 4 file(s) not represented in the graph (top: (none) 2, .toml 2)
 
 ## Summary
-- 848 nodes · 2104 edges · 48 communities (46 shown, 2 thin omitted)
-- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 69 edges (avg confidence: 0.72)
+- 848 nodes · 2098 edges · 48 communities (46 shown, 2 thin omitted)
+- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 69 edges (avg confidence: 0.73)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `c4d8c841`
+- Built from commit: `150e7e01`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -81,12 +81,12 @@
   tests/cli.rs → src/game_session.rs
 - `publish_version()` --references--> `publish`  [INFERRED]
   src/runtime.rs → .github/workflows/release.yml
-- `Action` --references--> `Options`  [INFERRED]
-  src/main.rs → src/launch.rs
-- `run_target()` --calls--> `validate_env()`  [INFERRED]
-  src/launch.rs → src/config.rs
 - `wine_command()` --references--> `WineRunner`  [INFERRED]
   src/launch.rs → src/wine_runner.rs
+- `GameFile` --references--> `Gamescope`  [INFERRED]
+  src/config.rs → src/performance.rs
+- `Action` --references--> `Options`  [INFERRED]
+  src/main.rs → src/launch.rs
 
 ## Import Cycles
 - 2-file cycle: `src/runner.rs -> src/wine_runner.rs -> src/runner.rs`
@@ -115,11 +115,11 @@ Nodes (7): ADR 0002 · Add a direct Wine runtime, Alternatives considered, Conse
 
 ### Community 5 - "artwork.rs"
 Cohesion: 0.06
-Nodes (52): API, Asset, asset_path(), curl(), directory(), discover(), download_kind(), encode() (+44 more)
+Nodes (51): API, Asset, asset_path(), curl(), directory(), discover(), download_kind(), encode() (+43 more)
 
 ### Community 6 - "prefixes.rs"
 Cohesion: 0.07
-Nodes (63): Runtime, Umu, Wine, available_id(), drive_root(), wine_root(), finish_install(), install() (+55 more)
+Nodes (64): Runtime, Umu, Wine, validate_env(), available_id(), drive_root(), wine_root(), finish_install() (+56 more)
 
 ### Community 8 - "Using drabi"
 Cohesion: 0.15
@@ -278,7 +278,7 @@ Cohesion: 0.19
 Nodes (7): list_runners(), list_wine_runners(), Format, Json, Text, json(), list()
 
 ## Knowledge Gaps
-- **66 isolated node(s):** `Launcher`, `Wine`, `Run`, `SessionRun`, `Game` (+61 more)
+- **66 isolated node(s):** `Staging`, `StagingTkg`, `Vanilla`, `Completions`, `Doctor` (+61 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 294 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **2 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -289,7 +289,7 @@ _Questions this graph is uniquely positioned to answer:_
   _High betweenness centrality (0.134) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `run_target()` (e.g. with `validate_env()` and `PrefixLease`) actually correct?**
   _`run_target()` has 2 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `Launcher`, `Wine`, `Run` to the rest of the system?**
+- **What connects `Staging`, `StagingTkg`, `Vanilla` to the rest of the system?**
   _66 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Paths` be split into smaller, more focused modules?**
   _Cohesion score 0.07462686567164178 - nodes in this community are weakly interconnected._

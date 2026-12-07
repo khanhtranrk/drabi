@@ -12,9 +12,9 @@
     "semantic_hash": ""
   },
   "install.sh": {
-    "mtime": 1796633567.3947623,
-    "seen": 1796636307.0085413,
-    "ast_hash": "497cc5151f152571cf5f981e64d21217",
+    "mtime": 1796663931.8718383,
+    "seen": 1796663989.1707442,
+    "ast_hash": "2b0806b93711ecf30d03094d74f18c14",
     "semantic_hash": ""
   },
   "src/artwork.rs": {
@@ -66,9 +66,9 @@
     "semantic_hash": ""
   },
   "src/main.rs": {
-    "mtime": 1796663036.00534,
-    "seen": 1796663082.2747786,
-    "ast_hash": "cc4c8d164d1ff79e9409351aeff14221",
+    "mtime": 1796663107.0275123,
+    "seen": 1796663896.2512321,
+    "ast_hash": "4b44880fde7d8d20c9526d05f92fa0d2",
     "semantic_hash": ""
   },
   "src/output.rs": {
@@ -120,21 +120,21 @@
     "semantic_hash": ""
   },
   "tests/cli.rs": {
-    "mtime": 1796662806.4841862,
-    "seen": 1796663082.2747908,
-    "ast_hash": "e0bca62e8de9aadf0948e99bfeeea09a",
+    "mtime": 1796663155.4469595,
+    "seen": 1796663896.2512443,
+    "ast_hash": "2ae2adf9842ac1c72c79b7b5aa493a05",
     "semantic_hash": ""
   },
   "tests/distribution.py": {
-    "mtime": 1796633567.3989859,
-    "seen": 1796636307.0085762,
-    "ast_hash": "434ddc41f772c1586a2177c7ebc4bb5f",
+    "mtime": 1796663945.2895527,
+    "seen": 1796663989.1707711,
+    "ast_hash": "ec0abd98ccb0f48188c6d65dab3900a0",
     "semantic_hash": ""
   },
   "uninstall.sh": {
-    "mtime": 1796633567.3989859,
-    "seen": 1796636307.0085795,
-    "ast_hash": "931f83d33837fbfb78c777b325101aa8",
+    "mtime": 1796663975.9676287,
+    "seen": 1796663989.1707728,
+    "ast_hash": "88f909b506ad717268d73796e534fc32",
     "semantic_hash": ""
   },
   "AGENTS.md": {
@@ -150,9 +150,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1796633567.3918855,
-    "seen": 1796636307.0085876,
-    "ast_hash": "6f269b4e7aeced4659fab3fa8ff55270",
+    "mtime": 1796663931.894838,
+    "seen": 1796663989.1707766,
+    "ast_hash": "43ec55ee4b5ec959d1327d79cd5ba80d",
     "semantic_hash": ""
   },
   "docs/context.md": {
@@ -198,9 +198,9 @@
     "semantic_hash": ""
   },
   "docs/user-guide.md": {
-    "mtime": 1796662767.873572,
-    "seen": 1796663082.2748199,
-    "ast_hash": "ca0db696091aa4011df232bafe21acb0",
+    "mtime": 1796663133.9822035,
+    "seen": 1796663896.2512739,
+    "ast_hash": "014c4db775b7285a0c4642701f6db8d4",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-12-07-wine-lifecycle-hardening.md": {

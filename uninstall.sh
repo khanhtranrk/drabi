@@ -70,6 +70,9 @@ purge_data() {
 }
 
 main() {
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+        fail 'Run this uninstaller as your user, without sudo; it will request sudo only to remove /usr/bin/drabi.'
+    fi
     case ${HOME:-} in
         /|'') fail 'HOME must point to your home directory.' ;;
         /*) ;;
@@ -95,12 +98,24 @@ main() {
         if ! IFS= read -r answer </dev/tty || [ "$answer" != yes ]; then
             fail 'Purge cancelled. Use a terminal and type yes to confirm.'
         fi
+    fi
+
+    bin_dir=${DRABI_BIN_DIR:-/usr/bin}
+    case $bin_dir in
+        /*) ;;
+        *) fail 'DRABI_BIN_DIR must be an absolute path.' ;;
+    esac
+    if [ -w "$bin_dir" ]; then
+        rm -f -- "$bin_dir/drabi" || fail "Could not remove $bin_dir/drabi."
+    else
+        command -v sudo >/dev/null 2>&1 || fail "Removing $bin_dir/drabi requires root privileges; install sudo or run as root."
+        sudo rm -f -- "$bin_dir/drabi" || fail "Could not remove $bin_dir/drabi with sudo."
+    fi
+    printf 'Removed drabi from %s\n' "$bin_dir"
+    if [ "$purge" = true ]; then
         purge_config "$config"
         purge_data "$data"
     fi
-
-    rm -f -- "$HOME/.local/bin/drabi" || fail 'Could not remove the installed binary.'
-    printf 'Removed drabi from %s\n' "$HOME/.local/bin"
 }
 
 main "$@"

@@ -9,6 +9,9 @@ fail() {
 
 main() {
     [ "$#" -eq 0 ] || fail 'Usage: sh install.sh'
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+        fail 'Run this installer as your user, without sudo; it will request sudo only to install /usr/bin/drabi.'
+    fi
     case ${HOME:-} in
         /|'') fail 'HOME must point to your home directory.' ;;
         /*) ;;
@@ -24,9 +27,12 @@ main() {
 
     repo=khanhtranrk/drabi
     asset="drabi-$arch-unknown-linux-gnu"
-    bin_dir="$HOME/.local/bin"
-    mkdir -p "$bin_dir" || fail "Cannot create $bin_dir."
-    stage=$(mktemp -d "$bin_dir/.drabi-install.XXXXXXXX") || fail 'Cannot stage the download.'
+    bin_dir=${DRABI_BIN_DIR:-/usr/bin}
+    case $bin_dir in
+        /*) ;;
+        *) fail 'DRABI_BIN_DIR must be an absolute path.' ;;
+    esac
+    stage=$(mktemp -d "${TMPDIR:-/tmp}/drabi-install.XXXXXXXX") || fail 'Cannot stage the download.'
     trap 'rm -rf -- "$stage"' 0
     trap 'exit 1' HUP INT TERM
 
@@ -55,7 +61,21 @@ main() {
     [ "${actual%% *}" = "$expected" ] || fail "SHA-256 mismatch for $asset."
 
     chmod 0755 "$stage/$asset" || fail 'Cannot make the verified binary executable.'
-    mv -fT -- "$stage/$asset" "$bin_dir/drabi" || fail "Cannot install $bin_dir/drabi."
+    staged_binary="$bin_dir/.drabi-install.$$"
+    if [ -w "$bin_dir" ]; then
+        install -m 0755 -- "$stage/$asset" "$staged_binary" || fail "Cannot stage the binary in $bin_dir."
+        mv -fT -- "$staged_binary" "$bin_dir/drabi" || {
+            rm -f -- "$staged_binary" || :
+            fail "Cannot install $bin_dir/drabi."
+        }
+    else
+        command -v sudo >/dev/null 2>&1 || fail "Installing to $bin_dir requires root privileges; install sudo or run as root."
+        sudo install -m 0755 -- "$stage/$asset" "$staged_binary" || fail "Could not stage the binary in $bin_dir with sudo."
+        sudo mv -fT -- "$staged_binary" "$bin_dir/drabi" || {
+            sudo rm -f -- "$staged_binary" || :
+            fail "Could not install $bin_dir/drabi with sudo."
+        }
+    fi
     printf 'Installed drabi at %s\n' "$bin_dir/drabi"
     case ":$PATH:" in
         *":$bin_dir:"*) ;;
