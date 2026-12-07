@@ -8,12 +8,21 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
 };
 
+struct PrefixIdentity {
+    path: PathBuf,
+    filesystem: Option<(u64, u64)>,
+}
+
 pub struct PrefixLease {
     _lock: File,
+    identity: PrefixIdentity,
 }
 
 impl PrefixLease {
@@ -22,12 +31,69 @@ impl PrefixLease {
             .try_clone()
             .context("Duplicating the Wine prefix lease")
     }
+
+    pub fn path(&self) -> &Path {
+        &self.identity.path
+    }
+
+    pub fn ensure_matches(&self, paths: &Paths, prefix: &Path) -> Result<()> {
+        let requested = prefix_identity(paths, prefix)?;
+        ensure!(
+            requested.path == self.identity.path,
+            "Wine prefix identity mismatch: lease is bound to {}, requested {}",
+            self.identity.path.display(),
+            requested.path.display()
+        );
+        if let Some(expected) = self.identity.filesystem {
+            ensure!(
+                requested.filesystem == Some(expected),
+                "Wine prefix identity changed for {}",
+                self.identity.path.display()
+            );
+        }
+        Ok(())
+    }
+
+    pub fn verify(&self) -> Result<()> {
+        let current = resolved_prefix_identity(self.identity.path.clone(), &self.identity.path)?;
+        ensure!(
+            current.path == self.identity.path
+                && self
+                    .identity
+                    .filesystem
+                    .map_or(true, |expected| current.filesystem == Some(expected)),
+            "Wine prefix identity changed for {}",
+            self.identity.path.display()
+        );
+        Ok(())
+    }
+
+    pub fn pin_created_identity(&mut self) -> Result<()> {
+        let current = resolved_prefix_identity(self.identity.path.clone(), &self.identity.path)?;
+        ensure!(
+            current.path == self.identity.path,
+            "Wine prefix identity changed for {}",
+            self.identity.path.display()
+        );
+        let filesystem = current
+            .filesystem
+            .context("Wine prefix directory has not been created")?;
+        if let Some(expected) = self.identity.filesystem {
+            ensure!(
+                filesystem == expected,
+                "Wine prefix identity changed for {}",
+                self.identity.path.display()
+            );
+        }
+        self.identity.filesystem = Some(filesystem);
+        Ok(())
+    }
 }
 
 pub fn lease(paths: &Paths, prefix: &Path) -> Result<PrefixLease> {
     let identity = prefix_identity(paths, prefix)?;
     let mut hash = Sha256::new();
-    hash.update(identity.as_os_str().as_bytes());
+    hash.update(identity.path.as_os_str().as_bytes());
     let directory = paths.data.join("prefix-leases");
     fs::create_dir_all(&directory)?;
     let lock_path = directory.join(format!("{:x}.lock", hash.finalize()));
@@ -40,7 +106,10 @@ pub fn lease(paths: &Paths, prefix: &Path) -> Result<PrefixLease> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(lock_path)?;
     match lock.try_lock() {
-        Ok(()) => Ok(PrefixLease { _lock: lock }),
+        Ok(()) => Ok(PrefixLease {
+            _lock: lock,
+            identity,
+        }),
         Err(std::fs::TryLockError::WouldBlock) => {
             bail!(
                 "Wine prefix {} is already in use by another Drabi operation",
@@ -51,8 +120,11 @@ pub fn lease(paths: &Paths, prefix: &Path) -> Result<PrefixLease> {
     }
 }
 
-fn prefix_identity(paths: &Paths, prefix: &Path) -> Result<PathBuf> {
-    let mut candidate = paths.absolute(prefix)?;
+fn prefix_identity(paths: &Paths, prefix: &Path) -> Result<PrefixIdentity> {
+    resolved_prefix_identity(paths.absolute(prefix)?, prefix)
+}
+
+fn resolved_prefix_identity(mut candidate: PathBuf, prefix: &Path) -> Result<PrefixIdentity> {
     let mut suffix = Vec::new();
     loop {
         match fs::canonicalize(&candidate) {
@@ -64,7 +136,25 @@ fn prefix_identity(paths: &Paths, prefix: &Path) -> Result<PathBuf> {
                         identity.push(component);
                     }
                 }
-                return Ok(identity);
+                let filesystem = match fs::metadata(&identity) {
+                    Ok(metadata) => {
+                        ensure!(
+                            metadata.is_dir(),
+                            "Wine prefix {} is not a directory",
+                            prefix.display()
+                        );
+                        Some((metadata.dev(), metadata.ino()))
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("Inspecting {}", identity.display()));
+                    }
+                };
+                return Ok(PrefixIdentity {
+                    path: identity,
+                    filesystem,
+                });
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 match fs::symlink_metadata(&candidate) {
@@ -364,6 +454,65 @@ mod tests {
             format!("{error:#}").contains("dangling symlink"),
             "{error:#}"
         );
+    }
+
+    #[test]
+    fn prefix_lease_rejects_mismatched_identity() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let paths = paths(sandbox.path());
+        let prefix_a = sandbox.path().join("prefix-a");
+        let prefix_b = sandbox.path().join("prefix-b");
+        fs::create_dir(&prefix_a).unwrap();
+        fs::create_dir(&prefix_b).unwrap();
+
+        let owner = lease(&paths, &prefix_a).unwrap();
+
+        assert!(owner.ensure_matches(&paths, &prefix_a).is_ok());
+        let error = owner.ensure_matches(&paths, &prefix_b).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("prefix identity"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn prefix_lease_detects_replaced_directory() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let paths = paths(sandbox.path());
+        let prefix = sandbox.path().join("prefix");
+        let moved_prefix = sandbox.path().join("prefix-original");
+        fs::create_dir(&prefix).unwrap();
+
+        let owner = lease(&paths, &prefix).unwrap();
+        fs::rename(&prefix, &moved_prefix).unwrap();
+        fs::create_dir(&prefix).unwrap();
+
+        let error = owner.verify().unwrap_err();
+        assert!(
+            format!("{error:#}").contains("prefix identity"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn prefix_lease_pins_canonical_path_after_alias_retarget() {
+        use std::os::unix::fs::symlink;
+
+        let sandbox = tempfile::tempdir().unwrap();
+        let paths = paths(sandbox.path());
+        let prefix_a = sandbox.path().join("prefix-a");
+        let prefix_b = sandbox.path().join("prefix-b");
+        let alias = sandbox.path().join("prefix-alias");
+        fs::create_dir(&prefix_a).unwrap();
+        fs::create_dir(&prefix_b).unwrap();
+        symlink(&prefix_a, &alias).unwrap();
+
+        let owner = lease(&paths, &alias).unwrap();
+        fs::remove_file(&alias).unwrap();
+        symlink(&prefix_b, &alias).unwrap();
+
+        assert_eq!(owner.path(), prefix_a);
+        assert!(owner.ensure_matches(&paths, &alias).is_err());
     }
 
     #[test]
