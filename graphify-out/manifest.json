@@ -1,0 +1,206 @@
+{
+  ".github/workflows/release.yml": {
+    "mtime": 1796633567.3891351,
+    "seen": 1796636307.0085287,
+    "ast_hash": "13d3cd1a16d02d52b0d409e9d2c523c8",
+    "semantic_hash": ""
+  },
+  "Cargo.toml": {
+    "mtime": 1796633567.3918855,
+    "seen": 1796636307.0085368,
+    "ast_hash": "f2c246e42db34bfa6f8ffbdad5d393a6",
+    "semantic_hash": ""
+  },
+  "install.sh": {
+    "mtime": 1796633567.3947623,
+    "seen": 1796636307.0085413,
+    "ast_hash": "497cc5151f152571cf5f981e64d21217",
+    "semantic_hash": ""
+  },
+  "src/artwork.rs": {
+    "mtime": 1796633567.3947623,
+    "seen": 1796636307.008544,
+    "ast_hash": "3a7439e246beb21acfda96bf42f5ecac",
+    "semantic_hash": ""
+  },
+  "src/config.rs": {
+    "mtime": 1796633567.3949556,
+    "seen": 1796636307.0085459,
+    "ast_hash": "602913d9ba26cfb93185f102a01eefb6",
+    "semantic_hash": ""
+  },
+  "src/desktop.rs": {
+    "mtime": 1796633567.3949556,
+    "seen": 1796636307.0085475,
+    "ast_hash": "41b8f770d21cca21f0d3663615e581ba",
+    "semantic_hash": ""
+  },
+  "src/game_session.rs": {
+    "mtime": 1796635900.6143336,
+    "seen": 1796636307.0085495,
+    "ast_hash": "8603a5b0d32322aa59a3ed7374b7aacd",
+    "semantic_hash": ""
+  },
+  "src/installation.rs": {
+    "mtime": 1796635880.6942067,
+    "seen": 1796636307.008551,
+    "ast_hash": "13526eac13dcab36038e4ab06cce5766",
+    "semantic_hash": ""
+  },
+  "src/installation/discovery.rs": {
+    "mtime": 1796633567.3949556,
+    "seen": 1796636307.008553,
+    "ast_hash": "ef17526d4a7bacf7de85e89883f4dc41",
+    "semantic_hash": ""
+  },
+  "src/launch.rs": {
+    "mtime": 1796636637.1661663,
+    "seen": 1796636662.2707052,
+    "ast_hash": "8515cf80ff785904f011ab50a635d2cb",
+    "semantic_hash": ""
+  },
+  "src/lifecycle.rs": {
+    "mtime": 1796636235.2123227,
+    "seen": 1796636307.0085566,
+    "ast_hash": "52dccecc11d2daa5daca9f2a1ccc7cc7",
+    "semantic_hash": ""
+  },
+  "src/main.rs": {
+    "mtime": 1796633567.3958855,
+    "seen": 1796636307.0085585,
+    "ast_hash": "bc72ed093e0705fe6c81868b246cb97f",
+    "semantic_hash": ""
+  },
+  "src/output.rs": {
+    "mtime": 1796633567.3958855,
+    "seen": 1796636307.0085602,
+    "ast_hash": "ff627a22238c2291af5936d34905e5b4",
+    "semantic_hash": ""
+  },
+  "src/performance.rs": {
+    "mtime": 1796633567.3958855,
+    "seen": 1796636307.0085618,
+    "ast_hash": "b1c45ecb340f26e84e4f15cbc6bee7b5",
+    "semantic_hash": ""
+  },
+  "src/prefixes.rs": {
+    "mtime": 1796635455.7432196,
+    "seen": 1796636307.0085635,
+    "ast_hash": "6299e970c6c0a1b88c048c6a77412dec",
+    "semantic_hash": ""
+  },
+  "src/releases.rs": {
+    "mtime": 1796633567.3968854,
+    "seen": 1796636307.0085652,
+    "ast_hash": "8e7bb801b2744f369c19c8b75017375e",
+    "semantic_hash": ""
+  },
+  "src/runner.rs": {
+    "mtime": 1796633567.3968854,
+    "seen": 1796636307.008567,
+    "ast_hash": "06c9939bec55f5c8aadbf62627d84f31",
+    "semantic_hash": ""
+  },
+  "src/runtime.rs": {
+    "mtime": 1796633567.3968854,
+    "seen": 1796636307.008569,
+    "ast_hash": "aa12075edccae610c0f278af240164e7",
+    "semantic_hash": ""
+  },
+  "src/wine_releases.rs": {
+    "mtime": 1796633567.3978856,
+    "seen": 1796636307.008571,
+    "ast_hash": "4950ae65d27538fb1ed057a99776141b",
+    "semantic_hash": ""
+  },
+  "src/wine_runner.rs": {
+    "mtime": 1796634834.13017,
+    "seen": 1796636307.0085723,
+    "ast_hash": "ef33e30b502316b39cb777d41e54a482",
+    "semantic_hash": ""
+  },
+  "tests/cli.rs": {
+    "mtime": 1796636618.816888,
+    "seen": 1796636662.270751,
+    "ast_hash": "9a0698b04fac761a9ffa639351bea49d",
+    "semantic_hash": ""
+  },
+  "tests/distribution.py": {
+    "mtime": 1796633567.3989859,
+    "seen": 1796636307.0085762,
+    "ast_hash": "434ddc41f772c1586a2177c7ebc4bb5f",
+    "semantic_hash": ""
+  },
+  "uninstall.sh": {
+    "mtime": 1796633567.3989859,
+    "seen": 1796636307.0085795,
+    "ast_hash": "931f83d33837fbfb78c777b325101aa8",
+    "semantic_hash": ""
+  },
+  "AGENTS.md": {
+    "mtime": 1796633567.3898854,
+    "seen": 1796636307.0085824,
+    "ast_hash": "fc29477ceed4709d94ae317df9591f6c",
+    "semantic_hash": ""
+  },
+  "CONTRIBUTING.md": {
+    "mtime": 1796633567.3898854,
+    "seen": 1796636307.008585,
+    "ast_hash": "1ed58c4c76883bad582cd8d840e5f418",
+    "semantic_hash": ""
+  },
+  "README.md": {
+    "mtime": 1796633567.3918855,
+    "seen": 1796636307.0085876,
+    "ast_hash": "6f269b4e7aeced4659fab3fa8ff55270",
+    "semantic_hash": ""
+  },
+  "docs/context.md": {
+    "mtime": 1796636375.2955725,
+    "seen": 1796636662.270775,
+    "ast_hash": "6080d41c1575d93cc34886d52001a958",
+    "semantic_hash": ""
+  },
+  "docs/decisions/0001-delegate-runtime-to-umu.md": {
+    "mtime": 1796633567.3928666,
+    "seen": 1796636307.0085936,
+    "ast_hash": "747dcdd8fd2576c2c9542f63a4884871",
+    "semantic_hash": ""
+  },
+  "docs/decisions/0002-support-wine-runtime.md": {
+    "mtime": 1796633567.3929486,
+    "seen": 1796636307.0085967,
+    "ast_hash": "bf2af0a3fb3bab9c6c34507780e0841d",
+    "semantic_hash": ""
+  },
+  "docs/decisions/0003-wait-for-managed-wine-lifecycle.md": {
+    "mtime": 1796636170.1936116,
+    "seen": 1796636307.0085986,
+    "ast_hash": "e4a73962d6ac56980c64274767317398",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-12-06-wine-runtime-support.md": {
+    "mtime": 1796633567.393292,
+    "seen": 1796636307.0086005,
+    "ast_hash": "19c6e4a857aafc7ed777763040f0549a",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-12-06-wine-runtime-design.md": {
+    "mtime": 1796633567.3938854,
+    "seen": 1796636307.0086036,
+    "ast_hash": "ac5fa1198834cd43d40f72d29deab56f",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-12-07-wine-managed-lifecycle-design.md": {
+    "mtime": 1796636759.424189,
+    "seen": 1796636764.225282,
+    "ast_hash": "41e1dcaf742b82b1fc7a6d985291f1d3",
+    "semantic_hash": ""
+  },
+  "docs/user-guide.md": {
+    "mtime": 1796636375.2945726,
+    "seen": 1796636662.2708046,
+    "ast_hash": "54f1c34afb6236890f7858b871059dfd",
+    "semantic_hash": ""
+  }
+}

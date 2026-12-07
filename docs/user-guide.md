@@ -49,6 +49,10 @@ If the public release catalog has no TkG archive with verifiable SHA-256 metadat
 
 Wine prefix creation uses the selected build's `wineboot --init`. Prefix tools and Winetricks use the same runtime and `WINEPREFIX`; pass `--runtime wine` and optionally `--runner` to override the global choice. The prefix must be initialized explicitly before a normal launch. Wine does not provide Proton's Steam Linux Runtime or Proton-specific game fixes.
 
+For a managed Wine launch, drabi resolves `wineserver` from the selected runner, starts it in persistent mode before the launcher, then restores zero persistence and waits for the server after the launcher exits. This keeps the session active while Windows clients are still using the prefix. Playtime recording and `post_exit` run only after the server exits. UMU/Proton keeps its existing launcher wait; drabi does not add a Proton server monitor.
+
+Managed launches and prefix-mutating drabi operations, including prefix tools, install and uninstall, take an exclusive lease for the selected prefix. Wine prefix tools also wait for their selected wineserver before releasing the lease. A conflicting drabi operation fails with a prefix-in-use error. The lease remains held through Wine shutdown and managed cleanup. This coordinates drabi operations that use the same data directory; it cannot lock out Wine applications started by other launchers or directly by the user. If another Wine process shares the prefix, its server may be affected when drabi restores zero persistence. Close those applications or use separate prefixes before starting a managed operation.
+
 Global defaults are runtime-scoped:
 
 ```toml
@@ -218,7 +222,7 @@ post_exit = ["/home/user/.local/bin/gaming-stop"]
 
 Each hook is optional. Use an array with the executable followed by its arguments. Drabi executes it directly in the effective game working directory with the game environment, including `--env` overrides. Use an executable script for shell features such as pipelines or variable expansion. A dry run skips both hooks.
 
-Drabi prepares the runtime, runs `pre_launch`, waits for the game, saves playtime if enabled, and runs `post_exit`. Playtime is off by default and excludes time spent in the hooks. View the total with `drabi game playtime <id>`.
+Drabi prepares the runtime, runs `pre_launch`, waits for the game, saves playtime if enabled, and runs `post_exit`. For managed Wine launches, “waits for the game” includes waiting for the selected Wine server to exit, not just the launcher process. Playtime is off by default and excludes time spent in the hooks. View the total with `drabi game playtime <id>`.
 
 If `pre_launch` fails, Drabi reports the failure and skips the game. Configure a `post_exit` script that can safely undo partially applied changes. Drabi calls it after a failed pre-launch hook, if the game launcher cannot start after the hook, and after the game exits successfully or unsuccessfully. `DRABI_EXIT_CODE` contains the game launcher's exit code, the failed pre-launch hook's exit code if the game was skipped, or `125` if Drabi could not start the hook or launcher. Signal exits use `128 + signal number`. A failed cleanup hook emits a warning and preserves the original result. Cleanup requires the Drabi process to remain running.
 
@@ -229,6 +233,7 @@ Use `drabi run <id> --detached` or save `detached = true` to start a separate se
 | Symptom | What to check |
 | --- | --- |
 | Missing prefix | Confirm the path with `prefix inspect`. Create it explicitly if it is new. |
+| Prefix is already in use | Wait for the other drabi launch or prefix operation to finish. Wine processes started outside drabi are not coordinated by its prefix lease. |
 | Runner is missing or the wrong one was chosen | Try `proton list` or `wine scan`, then select the matching `--runtime` and pin a version with `--runner` or edit the game configuration. |
 | First launch takes a while | UMU can need to download and unpack the Steam Linux Runtime. Run from a terminal to view progress. |
 | Game works in another launcher | Compare the executable, prefix, runner version, working directory, environment and arguments with `run <id> --dry-run`. |
