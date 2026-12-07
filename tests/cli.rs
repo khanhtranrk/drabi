@@ -1048,14 +1048,20 @@ fn wineserver_control_failure_does_not_complete_the_session() {
     let prefix = sandbox.path("prefix");
     let client_done = sandbox.path("client-done");
     let waiting = sandbox.path("wineserver-waiting");
+    let third_failure = sandbox.path("third-reset-failure");
+    let recovered = sandbox.path("recover-wineserver");
+    let stderr_path = sandbox.path("drabi-stderr");
     executable(&selected.join("wine"), "#!/bin/sh\nexit 0\n");
     executable(
         &selected.join("wineserver"),
         &format!(
             r#"#!/bin/sh
 printf '%s\n' "$1" >> "$HOME/server-events"
-if [ "$1" = "-p0" ] && [ ! -e "$HOME/reset-failed" ]; then
-    : > "$HOME/reset-failed"
+if [ "$1" = "-p0" ] && [ ! -e {recovered:?} ]; then
+    count=$(cat "$HOME/reset-failure-count" 2>/dev/null || echo 0)
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$HOME/reset-failure-count"
+    if [ "$count" = 3 ]; then : > {third_failure:?}; fi
     exit 1
 fi
 if [ "$1" = "-w" ]; then
@@ -1064,34 +1070,70 @@ if [ "$1" = "-w" ]; then
 fi
 "#,
             waiting = waiting,
-            client_done = client_done
+            client_done = client_done,
+            third_failure = third_failure,
+            recovered = recovered
         ),
     );
     register_wine_game(&sandbox, &selected.join("wine"), &prefix);
 
     let mut command = sandbox.command(&["run", "demo"]);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(fs::File::create(&stderr_path).unwrap()));
     let mut child = command.spawn().unwrap();
+    let repeated_failures = wait_for_file(&third_failure, Duration::from_secs(5));
+    if !repeated_failures {
+        fs::write(&recovered, "").unwrap();
+        fs::write(&client_done, "").unwrap();
+        let output = child.wait_with_output().unwrap();
+        panic!(
+            "Wine lifecycle did not retry persistence reset: {}",
+            output.status
+        );
+    }
+
+    let diagnostics = fs::read_to_string(&stderr_path).unwrap();
+    let notice_count = diagnostics.matches("Wine server recovery required").count();
+    let actionable = diagnostics.contains(&selected.join("wineserver").display().to_string())
+        && diagnostics.contains(&prefix.display().to_string())
+        && diagnostics.contains("Do not kill Drabi")
+        && diagnostics.contains("remove or replace the prefix");
+    let operation = sandbox.drabi(&[
+        "prefix",
+        "winecfg",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+
+    fs::write(&recovered, "").unwrap();
     let retried_and_waiting = wait_for_file(&waiting, Duration::from_secs(3));
     if !retried_and_waiting {
         fs::write(&client_done, "").unwrap();
         let output = child.wait_with_output().unwrap();
         panic!(
-            "Wine lifecycle did not retry persistence reset and wait: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "Wine lifecycle did not reach wineserver wait after recovery: {}",
+            output.status
         );
     }
-
-    assert!(
-        child.try_wait().unwrap().is_none(),
-        "Drabi completed after a failed wineserver control command"
-    );
+    assert!(child.try_wait().unwrap().is_none());
     fs::write(&client_done, "").unwrap();
 
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     let events = fs::read_to_string(sandbox.path("server-events")).unwrap();
-    assert_eq!(events.lines().filter(|line| *line == "-p0").count(), 2);
+    assert!(events.lines().filter(|line| *line == "-p0").count() >= 4);
+    assert_eq!(notice_count, 1, "{diagnostics}");
+    assert!(actionable, "{diagnostics}");
+    assert!(
+        !operation.status.success()
+            && String::from_utf8_lossy(&operation.stderr).contains("already in use"),
+        "{}",
+        String::from_utf8_lossy(&operation.stderr)
+    );
 }
 
 #[test]

@@ -17,6 +17,7 @@ use std::{
 static STOP: AtomicI32 = AtomicI32::new(0);
 const WINE_WORKER_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const WINE_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
+const WINE_RETRY_NOTICE_INTERVAL: Duration = Duration::from_secs(30);
 
 extern "C" fn request_stop(signal: libc::c_int) {
     STOP.store(signal, Ordering::Relaxed);
@@ -491,11 +492,18 @@ fn wait_wine_with_timeout(
     command.env("WINESERVER", wineserver);
     install_shutdown_handler()?;
     identity.verify_or_pin_created()?;
+    let mut last_retry_notice = None;
     loop {
         match run_wineserver(command, wineserver, "-p", control_timeout) {
             Ok(()) => break,
             Err(error) if error.downcast_ref::<WineserverTimeout>().is_some() => {
-                eprintln!("warning: wineserver -p timed out; retrying: {error:#}");
+                report_wineserver_retry(
+                    &mut last_retry_notice,
+                    wineserver,
+                    identity.path(),
+                    "-p",
+                    &error,
+                );
                 thread::sleep(retry_delay);
             }
             Err(error) => {
@@ -530,7 +538,13 @@ fn wait_wine_with_timeout(
             continue;
         }
         if let Err(error) = run_wineserver(command, wineserver, "-p0", control_timeout) {
-            eprintln!("warning: could not reset Wine server persistence: {error:#}");
+            report_wineserver_retry(
+                &mut last_retry_notice,
+                wineserver,
+                identity.path(),
+                "-p0",
+                &error,
+            );
             thread::sleep(retry_delay);
             continue;
         }
@@ -551,7 +565,13 @@ fn wait_wine_with_timeout(
                 break;
             }
             Err(error) => {
-                eprintln!("warning: could not confirm Wine server shutdown: {error:#}");
+                report_wineserver_retry(
+                    &mut last_retry_notice,
+                    wineserver,
+                    identity.path(),
+                    "-w",
+                    &error,
+                );
                 thread::sleep(retry_delay);
             }
         }
@@ -646,6 +666,33 @@ fn signal_process(pid: u32, signal: libc::c_int) -> Result<()> {
 #[derive(Debug)]
 struct WineserverTimeout {
     argument: String,
+}
+
+fn should_report_wineserver_retry(last_notice: &mut Option<Instant>, now: Instant) -> bool {
+    if last_notice
+        .is_none_or(|last| now.saturating_duration_since(last) >= WINE_RETRY_NOTICE_INTERVAL)
+    {
+        *last_notice = Some(now);
+        true
+    } else {
+        false
+    }
+}
+
+fn report_wineserver_retry(
+    last_notice: &mut Option<Instant>,
+    wineserver: &Path,
+    prefix: &Path,
+    argument: &str,
+    error: &anyhow::Error,
+) {
+    if should_report_wineserver_retry(last_notice, Instant::now()) {
+        eprintln!(
+            "warning: Wine server recovery required: {} {argument} failed for prefix {}: {error:#}. Restore the selected runner's wineserver executable and runtime dependencies, then keep Drabi running; it will retry. Do not kill Drabi or remove or replace the prefix: shutdown has not been confirmed and Drabi is retaining ownership.",
+            wineserver.display(),
+            prefix.display()
+        );
+    }
 }
 
 impl std::fmt::Display for WineserverTimeout {
