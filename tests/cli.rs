@@ -98,7 +98,7 @@ fn wait_for_file(path: &Path, timeout: Duration) -> bool {
     path.exists()
 }
 
-fn start_waiting_wine_game(sandbox: &Sandbox, prefix: &Path) -> std::process::Child {
+fn prepare_waiting_wine_game(sandbox: &Sandbox, prefix: &Path) {
     let selected = sandbox.path("selected");
     let waiting = sandbox.path("wineserver-waiting");
     let client_done = sandbox.path("client-done");
@@ -117,7 +117,11 @@ fi
         ),
     );
     register_wine_game(sandbox, &selected.join("wine"), prefix);
+}
 
+fn launch_waiting_wine_game(sandbox: &Sandbox) -> std::process::Child {
+    let waiting = sandbox.path("wineserver-waiting");
+    let client_done = sandbox.path("client-done");
     let mut child = sandbox.command(&["run", "demo"]).spawn().unwrap();
     if !wait_for_file(&waiting, Duration::from_secs(3)) {
         fs::write(&client_done, "").unwrap();
@@ -128,6 +132,27 @@ fi
         );
     }
     child
+}
+
+fn start_waiting_wine_game(sandbox: &Sandbox, prefix: &Path) -> std::process::Child {
+    prepare_waiting_wine_game(sandbox, prefix);
+    launch_waiting_wine_game(sandbox)
+}
+
+fn add_post_exit_hook(sandbox: &Sandbox) -> PathBuf {
+    let hook = sandbox.path("post-exit");
+    executable(
+        &hook,
+        "#!/bin/sh\nprintf '%s' \"$DRABI_EXIT_CODE\" > \"$HOME/hook-done\"\n",
+    );
+    let game = sandbox.path("config/drabi/games/demo.toml");
+    let mut body = fs::read_to_string(&game).unwrap();
+    body.push_str(&format!(
+        "\n[lifecycle]\npost_exit = [{:?}]\n",
+        hook.to_str().unwrap()
+    ));
+    fs::write(game, body).unwrap();
+    hook
 }
 
 #[test]
@@ -300,6 +325,103 @@ fn wine_prefix_alias_conflicts_with_active_session() {
         "{}",
         String::from_utf8_lossy(&operation.stderr)
     );
+}
+
+#[test]
+fn managed_wine_signal_waits_for_runtime() {
+    let sandbox = Sandbox::new();
+    let prefix = sandbox.path("prefix");
+    prepare_waiting_wine_game(&sandbox, &prefix);
+    add_post_exit_hook(&sandbox);
+    let mut child = launch_waiting_wine_game(&sandbox);
+
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    thread::sleep(Duration::from_millis(50));
+    let stayed_alive = child.try_wait().unwrap().is_none();
+    let hook_delayed = !sandbox.path("hook-done").exists();
+    let operation = sandbox.drabi(&[
+        "prefix",
+        "winecfg",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+
+    fs::write(sandbox.path("client-done"), "").unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(143));
+    assert!(stayed_alive, "Drabi exited before the Wine server");
+    assert!(hook_delayed, "post_exit ran before the Wine server ended");
+    assert!(!operation.status.success());
+    assert!(String::from_utf8_lossy(&operation.stderr).contains("already in use"));
+    assert_eq!(
+        fs::read_to_string(sandbox.path("hook-done")).unwrap(),
+        "143"
+    );
+}
+
+#[test]
+fn session_supervisor_signal_keeps_lease_until_child_exit() {
+    let sandbox = Sandbox::new();
+    let prefix = sandbox.path("prefix");
+    prepare_waiting_wine_game(&sandbox, &prefix);
+    add_post_exit_hook(&sandbox);
+
+    let started = sandbox.ok(&["game", "session", "start", "demo"]);
+    let supervisor_pid = String::from_utf8_lossy(&started.stdout)
+        .split_whitespace()
+        .nth(2)
+        .unwrap()
+        .trim_end_matches('.')
+        .parse::<libc::pid_t>()
+        .unwrap();
+    assert!(wait_for_file(
+        &sandbox.path("wineserver-waiting"),
+        Duration::from_secs(3)
+    ));
+    assert_eq!(unsafe { libc::kill(supervisor_pid, libc::SIGTERM) }, 0);
+    thread::sleep(Duration::from_millis(50));
+    let status = sandbox.ok(&["game", "session", "status"]);
+    let session_held = serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap()
+        == serde_json::json!({"game":"demo"});
+    let hook_delayed = !sandbox.path("hook-done").exists();
+    let operation = sandbox.drabi(&[
+        "prefix",
+        "winecfg",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+
+    fs::write(sandbox.path("client-done"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = sandbox.ok(&["game", "session", "status"]);
+        if serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap() == "idle" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Session supervisor retained its lock"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    assert!(
+        session_held,
+        "A signal released the session lock before runtime exit"
+    );
+    assert!(hook_delayed, "post_exit ran before the Wine server ended");
+    assert!(!operation.status.success());
+    assert!(String::from_utf8_lossy(&operation.stderr).contains("already in use"));
+    assert_eq!(fs::read_to_string(sandbox.path("hook-done")).unwrap(), "0");
 }
 
 #[test]
@@ -2271,7 +2393,7 @@ fn persists_game_runtime_and_allows_explicit_runtime_override() {
 }
 
 #[test]
-fn game_install_and_uninstall_use_the_saved_wine_runtime() {
+fn wine_install_and_uninstall_reuse_the_prefix_lease() {
     let sandbox = Sandbox::new();
     let wine_root = sandbox.path("wine-build");
     let wine_log = sandbox.path("wine.log");
@@ -2287,13 +2409,15 @@ case "$1" in
         cp "$HOME/payload" "$WINEPREFIX/drive_c/Games/Sample/unins000.exe"
         cp "$HOME/registry" "$WINEPREFIX/user.reg"
         printf 'installer:%s\n' "$WINEPREFIX" >> {:?}
+        : > "$HOME/install-launch"
         ;;
     */unins000.exe)
         [ "$#" = 2 ] && [ "$2" = '/confirm=Sample Game' ]
         rm "$WINEPREFIX/user.reg" "$WINEPREFIX/drive_c/Games/Sample/Sample.exe"
         printf 'uninstaller:%s\n' "$WINEPREFIX" >> {:?}
+        : > "$HOME/uninstall-launch"
         ;;
-    *) exit 99 ;;
+    *) exit 0 ;;
 esac
 "#,
             wine_log, wine_log
@@ -2306,13 +2430,28 @@ mkdir -p "$WINEPREFIX/drive_c"
 printf 'WINE REGISTRY Version 2\n' > "$WINEPREFIX/system.reg"
 "#,
     );
-    executable(&wine_root.join("bin/wineserver"), "#!/bin/sh\nexit 0\n");
+    executable(
+        &wine_root.join("bin/wineserver"),
+        r#"#!/bin/sh
+if [ "$1" = "-w" ] && [ -e "$HOME/install-launch" ] && [ ! -e "$HOME/install-waiting" ]; then
+    : > "$HOME/install-waiting"
+    while [ ! -e "$HOME/install-runtime-done" ]; do /bin/sleep 0.01; done
+elif [ "$1" = "-w" ] && [ -e "$HOME/uninstall-launch" ] && [ ! -e "$HOME/uninstall-waiting" ]; then
+    : > "$HOME/uninstall-waiting"
+    while [ ! -e "$HOME/uninstall-runtime-done" ]; do /bin/sleep 0.01; done
+fi
+"#,
+    );
     sandbox.ok(&[
         "wine",
         "register",
         "wine-build",
         wine_root.to_str().unwrap(),
     ]);
+    let other_runner = sandbox.path("other-wine");
+    executable(&other_runner.join("bin/wine"), "#!/bin/sh\nexit 0\n");
+    executable(&other_runner.join("bin/wineserver"), "#!/bin/sh\nexit 0\n");
+    sandbox.ok(&["wine", "register", "other", other_runner.to_str().unwrap()]);
     fs::write(sandbox.path("Setup.exe"), "").unwrap();
     discovery_pe(&sandbox.path("payload"));
     fs::write(
@@ -2329,19 +2468,69 @@ printf 'WINE REGISTRY Version 2\n' > "$WINEPREFIX/system.reg"
     .unwrap();
 
     let prefix = sandbox.path("Wine Prefix");
-    sandbox.ok(&[
-        "game",
-        "install",
-        sandbox.path("Setup.exe").to_str().unwrap(),
-        "--runtime",
-        "wine",
-        "--runner",
-        "wine-build",
-        "--prefix",
-        prefix.to_str().unwrap(),
-        "--id",
-        "wine-sample",
-    ]);
+    let prefix_arg = prefix.to_str().unwrap().to_owned();
+    let installer = sandbox.path("Setup.exe");
+    let prefix_tool = || {
+        sandbox.drabi(&[
+            "prefix",
+            "winecfg",
+            &prefix_arg,
+            "--runtime",
+            "wine",
+            "--runner",
+            "other",
+        ])
+    };
+    let mut install = sandbox
+        .command(&[
+            "game",
+            "install",
+            installer.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            "wine-build",
+            "--prefix",
+            &prefix_arg,
+            "--id",
+            "wine-sample",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if !wait_for_file(&sandbox.path("install-waiting"), Duration::from_secs(5)) {
+        fs::write(sandbox.path("install-runtime-done"), "").unwrap();
+        let output = install.wait_with_output().unwrap();
+        panic!(
+            "Installer did not reach wineserver -w: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let mut config_lock = std::fs::File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(sandbox.path("config/drabi/.config.lock"))
+        .unwrap();
+    config_lock.lock().unwrap();
+    fs::write(sandbox.path("install-runtime-done"), "").unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let install_conflict = prefix_tool();
+    drop(config_lock);
+    let output = install.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !install_conflict.status.success()
+            && String::from_utf8_lossy(&install_conflict.stderr).contains("already in use"),
+        "{}",
+        String::from_utf8_lossy(&install_conflict.stderr)
+    );
     let shown = sandbox.ok(&["game", "show", "wine-sample", "--format", "json"]);
     let game: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
     assert_eq!(game["runtime"], "wine");
@@ -2355,23 +2544,46 @@ printf 'WINE REGISTRY Version 2\n' > "$WINEPREFIX/system.reg"
             .contains(&format!("installer:{}", prefix.display()))
     );
 
-    let mut uninstall = Command::new(env!("CARGO_BIN_EXE_drabi"));
-    uninstall
-        .env("HOME", sandbox.0.path())
-        .env("XDG_CONFIG_HOME", sandbox.path("config"))
-        .env("XDG_DATA_HOME", sandbox.path("data"))
-        .args(["game", "uninstall", "wine-sample"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = uninstall.spawn().unwrap();
+    let mut uninstall = sandbox
+        .command(&["game", "uninstall", "wine-sample"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     use std::io::Write;
-    child.stdin.take().unwrap().write_all(b"yes\n").unwrap();
-    let output = child.wait_with_output().unwrap();
+    uninstall.stdin.take().unwrap().write_all(b"yes\n").unwrap();
+    if !wait_for_file(&sandbox.path("uninstall-waiting"), Duration::from_secs(5)) {
+        fs::write(sandbox.path("uninstall-runtime-done"), "").unwrap();
+        let output = uninstall.wait_with_output().unwrap();
+        panic!(
+            "Uninstaller did not reach wineserver -w: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let mut config_lock = std::fs::File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(sandbox.path("config/drabi/.config.lock"))
+        .unwrap();
+    config_lock.lock().unwrap();
+    fs::write(sandbox.path("uninstall-runtime-done"), "").unwrap();
+    thread::sleep(Duration::from_millis(50));
+    let uninstall_conflict = prefix_tool();
+    drop(config_lock);
+    let output = uninstall.wait_with_output().unwrap();
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !uninstall_conflict.status.success()
+            && String::from_utf8_lossy(&uninstall_conflict.stderr).contains("already in use"),
+        "{}",
+        String::from_utf8_lossy(&uninstall_conflict.stderr)
     );
     assert!(
         fs::read_to_string(&wine_log)

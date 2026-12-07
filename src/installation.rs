@@ -110,7 +110,16 @@ pub fn install(paths: &Paths, options: InstallOptions) -> Result<()> {
     } else {
         launch::prefix_path(paths, options.prefix.as_deref())?
     };
-    let result = finish_install(paths, &installer, &prefix, runner_path, runtime, options);
+    let prefix_lease = crate::prefixes::lease(paths, &prefix)?;
+    let result = finish_install(
+        paths,
+        &installer,
+        &prefix,
+        runner_path,
+        runtime,
+        options,
+        &prefix_lease,
+    );
     result.with_context(|| {
         format!(
             "Game installation in {}. Installed files and prefix have been kept",
@@ -126,19 +135,26 @@ fn finish_install(
     runner_path: PathBuf,
     runtime: Runtime,
     options: InstallOptions,
+    prefix_lease: &crate::prefixes::PrefixLease,
 ) -> Result<()> {
     let pinned_runner = runner_path
         .to_str()
         .context("Runner path is not UTF-8")?
         .to_owned();
     if !launch::initialized(prefix)? {
-        launch::create_prefix_with_runtime(paths, Some(prefix), runtime, Some(&pinned_runner))?;
+        launch::create_prefix_with_runtime_and_lease(
+            paths,
+            Some(prefix),
+            runtime,
+            Some(&pinned_runner),
+            prefix_lease,
+        )?;
     }
     let prefix = prefix.canonicalize()?;
     let root = wine_root(&prefix);
     let before = Snapshot::read(&root)?;
     println!("Running installer in {}", prefix.display());
-    let status = launch::run(
+    let status = launch::run_with_prefix_lease(
         paths,
         installer.to_str().context("Installer path is not UTF-8")?,
         launch::Options {
@@ -148,6 +164,7 @@ fn finish_install(
             arguments: options.arguments,
             ..Default::default()
         },
+        prefix_lease,
     )?;
     ensure!(status == 0, "Installer exited with status {status}");
 
@@ -284,6 +301,7 @@ pub fn uninstall(paths: &Paths, id: &str, purge: bool) -> Result<()> {
         paths,
         file.prefix.as_ref().map(|prefix| prefix.path.as_path()),
     )?;
+    let prefix_lease = crate::prefixes::lease(paths, &prefix)?;
     launch::check_prefix(&prefix)?;
     let prefix = prefix.canonicalize()?;
     let root = wine_root(&prefix);
@@ -346,7 +364,7 @@ pub fn uninstall(paths: &Paths, id: &str, purge: bool) -> Result<()> {
     io::stdin().read_line(&mut answer)?;
     ensure!(answer.trim() == "yes", "Uninstallation cancelled");
 
-    let status = launch::run(
+    let status = launch::run_with_prefix_lease(
         paths,
         uninstaller
             .to_str()
@@ -363,6 +381,7 @@ pub fn uninstall(paths: &Paths, id: &str, purge: bool) -> Result<()> {
             arguments,
             ..Default::default()
         },
+        &prefix_lease,
     )?;
     ensure!(
         status == 0,

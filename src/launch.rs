@@ -665,7 +665,7 @@ fn managed_status(command: &mut Command) -> Result<ExitStatus> {
         .context("Starting the managed UMU launcher")
 }
 
-fn status_code(status: ExitStatus) -> i32 {
+pub(crate) fn status_code(status: ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status
         .code()

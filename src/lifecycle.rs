@@ -7,9 +7,33 @@ use std::{
     os::fd::AsRawFd,
     os::unix::process::CommandExt,
     process::{Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicI32, Ordering},
     thread,
     time::Duration,
 };
+
+static STOP: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn request_stop(signal: libc::c_int) {
+    STOP.store(signal, Ordering::Relaxed);
+}
+
+pub fn install_shutdown_handler() -> Result<()> {
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = request_stop as *const () as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } == -1 {
+            return Err(std::io::Error::last_os_error()).context("Installing shutdown handler");
+        }
+    }
+    Ok(())
+}
+
+pub fn shutdown_code() -> Option<i32> {
+    let signal = STOP.load(Ordering::Relaxed);
+    (signal != 0).then_some(128 + signal)
+}
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -176,6 +200,7 @@ pub fn detach(paths: &Paths, mut command: Command, lease: Option<File>) -> Resul
 }
 
 pub fn wait_runner(fd: i32, argv: &[OsString]) -> Result<i32> {
+    install_shutdown_handler()?;
     let (program, args) = argv.split_first().context("Missing program")?;
     // The supervisor keeps the inherited lease while waiting. The game gets no descriptor.
     if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
@@ -184,7 +209,17 @@ pub fn wait_runner(fd: i32, argv: &[OsString]) -> Result<i32> {
     }
     let mut command = Command::new(program);
     command.args(args);
-    crate::launch::exit_code(command)
+    let status = command
+        .status()
+        .context("Starting the detached launch supervisor child")?;
+    use std::os::unix::process::ExitStatusExt;
+    if let Some(signal) = status.signal() {
+        return Ok(128 + signal);
+    }
+    let code = status
+        .code()
+        .context("Detached launch ended without an exit code or signal")?;
+    Ok(shutdown_code().unwrap_or(code))
 }
 
 pub fn wait_wine(
@@ -193,15 +228,24 @@ pub fn wait_wine(
     on_start: impl FnOnce(),
     interrupted: impl Fn() -> Option<i32>,
 ) -> Result<i32> {
+    install_shutdown_handler()?;
     run_wineserver(&command, wineserver, "-p")
         .context("Starting the selected Wine server persistently")?;
 
-    let launched = match command.spawn() {
-        Ok(mut child) => {
-            on_start();
-            child.wait().context("Waiting for the Wine launcher")
+    let interrupted_before_start = interrupted().or_else(shutdown_code);
+    let launched = if interrupted_before_start.is_some() {
+        Ok(None)
+    } else {
+        match command.spawn() {
+            Ok(mut child) => {
+                on_start();
+                child
+                    .wait()
+                    .context("Waiting for the Wine launcher")
+                    .map(Some)
+            }
+            Err(error) => Err(error).context("Starting Wine"),
         }
-        Err(error) => Err(error).context("Starting Wine"),
     };
 
     loop {
@@ -219,16 +263,16 @@ pub fn wait_wine(
         }
     }
 
-    let status = launched?;
+    let Some(status) = launched? else {
+        return interrupted_before_start.context("Wine launch was interrupted without a signal");
+    };
     use std::os::unix::process::ExitStatusExt;
-    if let Some(signal) = status.signal() {
-        return Ok(128 + signal);
+    if status.signal().is_some() {
+        return Ok(crate::launch::status_code(status));
     }
-    Ok(interrupted().unwrap_or_else(|| {
-        status
-            .code()
-            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
-    }))
+    Ok(interrupted()
+        .or_else(shutdown_code)
+        .unwrap_or_else(|| crate::launch::status_code(status)))
 }
 
 fn run_wineserver(launch: &Command, wineserver: &std::path::Path, argument: &str) -> Result<()> {
@@ -294,5 +338,33 @@ pub fn post_exit(lifecycle: &Lifecycle, game: &Command, code: i32) {
         }
         Err(error) => eprintln!("warning: {error:#}"),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn failed_wine_launcher_spawn_still_waits_for_server_shutdown() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let wineserver = sandbox.path().join("wineserver");
+        fs::write(
+            &wineserver,
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$HOME/server-events\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&wineserver, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = Command::new(sandbox.path().join("missing-wine"));
+        command
+            .env("HOME", sandbox.path())
+            .env("WINEPREFIX", sandbox.path().join("prefix"));
+
+        assert!(wait_wine(&mut command, &wineserver, || {}, || None).is_err());
+        assert_eq!(
+            fs::read_to_string(sandbox.path().join("server-events")).unwrap(),
+            "-p\n-p0\n-w\n"
+        );
     }
 }
