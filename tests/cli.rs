@@ -1042,6 +1042,193 @@ fn session_supervisor_signal_keeps_lease_until_child_exit() {
 }
 
 #[test]
+fn failed_wineserver_persistence_still_confirms_shutdown_before_releasing_lease() {
+    let sandbox = Sandbox::new();
+    let selected = sandbox.path("selected");
+    let prefix = sandbox.path("prefix");
+    let client_done = sandbox.path("client-done");
+    let waiting = sandbox.path("wineserver-waiting");
+    let launcher_started = sandbox.path("wine-launcher-started");
+    executable(
+        &selected.join("wine"),
+        &format!("#!/bin/sh\n: > {:?}\n", launcher_started),
+    );
+    executable(
+        &selected.join("wineserver"),
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$1" >> "$HOME/server-events"
+if [ "$1" = "-p" ]; then
+    : > "$HOME/persistence-failed"
+    exit 1
+fi
+if [ "$1" = "-w" ]; then
+    : > {waiting:?}
+    while [ ! -e {client_done:?} ]; do /bin/sleep 0.01; done
+fi
+"#,
+            waiting = waiting,
+            client_done = client_done
+        ),
+    );
+    register_wine_game(&sandbox, &selected.join("wine"), &prefix);
+
+    let mut child = sandbox.command(&["run", "demo"]).spawn().unwrap();
+    let shutdown_waiting = wait_for_file(&waiting, Duration::from_secs(3));
+    let operation = shutdown_waiting.then(|| {
+        sandbox.drabi(&[
+            "prefix",
+            "winecfg",
+            prefix.to_str().unwrap(),
+            "--runtime",
+            "wine",
+            "--runner",
+            "selected",
+        ])
+    });
+
+    fs::write(&client_done, "").unwrap();
+    let Some(status) = wait_for_child(&mut child, Duration::from_secs(5)) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("Wine lifecycle did not finish after shutdown confirmation");
+    };
+
+    assert!(
+        shutdown_waiting,
+        "failed persistence setup bypassed wineserver shutdown confirmation"
+    );
+    let operation = operation.unwrap();
+    assert!(
+        !operation.status.success()
+            && String::from_utf8_lossy(&operation.stderr).contains("already in use"),
+        "{}",
+        String::from_utf8_lossy(&operation.stderr)
+    );
+    assert!(
+        !status.success(),
+        "failed wineserver -p must remain an error"
+    );
+    assert!(!launcher_started.exists(), "Wine launched after -p failed");
+    let events = fs::read_to_string(sandbox.path("server-events")).unwrap();
+    assert!(events.lines().any(|line| line == "-p0"));
+    assert!(events.lines().any(|line| line == "-w"));
+}
+
+#[test]
+fn newly_created_prefix_identity_is_pinned_before_shutdown_wait() {
+    let sandbox = Sandbox::new();
+    let selected = sandbox.path("selected");
+    let prefix = sandbox.path("new-prefix");
+    let original = sandbox.path("prefix-original");
+    let replaced = sandbox.path("prefix-replaced");
+    let waiting = sandbox.path("wineserver-waiting");
+    let client_done = sandbox.path("client-done");
+    let stderr_path = sandbox.path("drabi-stderr");
+    executable(&selected.join("bin/wine"), "#!/bin/sh\nexit 0\n");
+    executable(
+        &selected.join("bin/wineboot"),
+        "#!/bin/sh\nmkdir -p \"$WINEPREFIX/drive_c\"\ntouch \"$WINEPREFIX/system.reg\"\n",
+    );
+    executable(
+        &selected.join("bin/wineserver"),
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$1" >> "$HOME/server-events"
+if [ "$1" = "-p0" ] && [ ! -e "$HOME/prefix-replaced-once" ]; then
+    : > "$HOME/prefix-replaced-once"
+    mv "$WINEPREFIX" {original:?}
+    mkdir "$WINEPREFIX"
+    : > {replaced:?}
+fi
+if [ "$1" = "-w" ]; then
+    : > {waiting:?}
+    while [ ! -e {client_done:?} ]; do /bin/sleep 0.01; done
+fi
+"#,
+            original = original,
+            replaced = replaced,
+            waiting = waiting,
+            client_done = client_done
+        ),
+    );
+    sandbox.ok(&["wine", "register", "selected", selected.to_str().unwrap()]);
+
+    let mut command = sandbox.command(&[
+        "prefix",
+        "create",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+    command.stderr(Stdio::from(fs::File::create(&stderr_path).unwrap()));
+    let mut child = command.spawn().unwrap();
+    assert!(!prefix.exists(), "test must start with an uncreated prefix");
+    if !wait_for_file(&replaced, Duration::from_secs(5)) {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("wineserver did not replace the created prefix");
+    }
+    let identity_rejected = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if fs::read_to_string(&stderr_path)
+                .unwrap_or_default()
+                .contains("leased Wine prefix changed during cleanup")
+            {
+                break true;
+            }
+            if waiting.exists() || Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let shutdown_started_before_restore = waiting.exists();
+    let operation = sandbox.drabi(&[
+        "prefix",
+        "winecfg",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+
+    fs::remove_dir_all(&prefix).unwrap();
+    fs::rename(&original, &prefix).unwrap();
+    let shutdown_waiting = wait_for_file(&waiting, Duration::from_secs(5));
+    fs::write(&client_done, "").unwrap();
+    let Some(status) = wait_for_child(&mut child, Duration::from_secs(5)) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("Wine lifecycle did not finish after prefix identity restoration");
+    };
+
+    assert!(
+        identity_rejected,
+        "Wine lifecycle did not detect prefix identity drift"
+    );
+    assert!(
+        !shutdown_started_before_restore,
+        "wineserver -w ran against a replacement prefix identity"
+    );
+    assert!(
+        shutdown_waiting,
+        "Wine lifecycle did not retry shutdown confirmation"
+    );
+    assert!(status.success());
+    assert!(
+        !operation.status.success()
+            && String::from_utf8_lossy(&operation.stderr).contains("already in use"),
+        "{}",
+        String::from_utf8_lossy(&operation.stderr)
+    );
+}
+
+#[test]
 fn wineserver_control_failure_does_not_complete_the_session() {
     let sandbox = Sandbox::new();
     let selected = sandbox.path("selected");

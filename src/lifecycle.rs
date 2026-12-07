@@ -493,9 +493,9 @@ fn wait_wine_with_timeout(
     install_shutdown_handler()?;
     identity.verify_or_pin_created()?;
     let mut last_retry_notice = None;
-    loop {
+    let persistent = loop {
         match run_wineserver(command, wineserver, "-p", control_timeout) {
-            Ok(()) => break,
+            Ok(()) => break Ok(()),
             Err(error) if error.downcast_ref::<WineserverTimeout>().is_some() => {
                 report_wineserver_retry(
                     &mut last_retry_notice,
@@ -507,16 +507,20 @@ fn wait_wine_with_timeout(
                 thread::sleep(retry_delay);
             }
             Err(error) => {
-                return Err(error).context("Starting the selected Wine server persistently");
+                break Err(error).context("Starting the selected Wine server persistently");
             }
         }
-    }
-    let startup_identity = identity.verify_or_pin_created();
+    };
+    let startup_identity = persistent.and_then(|()| {
+        identity
+            .verify_or_pin_created()
+            .context("Verifying the leased Wine prefix after server startup")
+    });
     command.process_group(0);
 
     let interrupted_before_start = interrupted().or_else(shutdown_code);
     let launched = if let Err(error) = startup_identity {
-        Err(error).context("Verifying the leased Wine prefix after server startup")
+        Err(error)
     } else if interrupted_before_start.is_some() {
         Ok(None)
     } else if let Err(error) = identity.verify_or_pin_created() {
@@ -532,7 +536,7 @@ fn wait_wine_with_timeout(
     };
 
     loop {
-        if let Err(error) = identity.verify() {
+        if let Err(error) = identity.verify_or_pin_created() {
             eprintln!("warning: cannot verify leased Wine prefix before cleanup: {error:#}");
             thread::sleep(Duration::from_secs(1));
             continue;
@@ -548,7 +552,7 @@ fn wait_wine_with_timeout(
             thread::sleep(retry_delay);
             continue;
         }
-        if let Err(error) = identity.verify() {
+        if let Err(error) = identity.verify_or_pin_created() {
             eprintln!("warning: leased Wine prefix changed during cleanup: {error:#}");
             thread::sleep(retry_delay);
             continue;

@@ -60,9 +60,9 @@
     "semantic_hash": ""
   },
   "src/lifecycle.rs": {
-    "mtime": 1796653698.015296,
-    "seen": 1796653841.1816828,
-    "ast_hash": "49fcc6b5a765e9a85d35aa998efbe1d4",
+    "mtime": 1796654658.4618313,
+    "seen": 1796654738.9043152,
+    "ast_hash": "210c404db99a0a6f940c5b704afec14e",
     "semantic_hash": ""
   },
   "src/main.rs": {
@@ -120,9 +120,9 @@
     "semantic_hash": ""
   },
   "tests/cli.rs": {
-    "mtime": 1796653722.329977,
-    "seen": 1796653841.1816967,
-    "ast_hash": "595cbc39fc1fa6c69a1ab8642164ea1b",
+    "mtime": 1796654794.352079,
+    "seen": 1796654816.7688522,
+    "ast_hash": "b80d1f006aee17a9617ac570e66c0083",
     "semantic_hash": ""
   },
   "tests/distribution.py": {
