@@ -1,6 +1,6 @@
 use crate::{
     config::{Paths, Runtime, atomic_write},
-    launch, output, releases, runner, runtime,
+    launch, lifecycle, output, releases, runner, runtime,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -206,6 +206,7 @@ pub fn tool(
     verbs: &[String],
 ) -> Result<i32> {
     let prefix = launch::prefix_path(paths, prefix)?;
+    let _prefix_lease = lease(paths, &prefix)?;
     launch::check_prefix(&prefix)?;
     ensure!(
         verbs
@@ -244,6 +245,7 @@ pub fn tool(
         runner::ResolvedRunner::Wine(wine) => {
             let _runner_lease = crate::wine_releases::lease(paths, &wine.runner_path())?;
             launch::check_prefix(&prefix)?;
+            let wineserver = wine.wineserver()?;
             if tool == "winetricks" {
                 let executable = wine
                     .helper("winetricks")
@@ -253,7 +255,7 @@ pub fn tool(
                     launch::check_prefix(&prefix)?;
                     let mut command = launch::wine_runtime_command(executable.as_os_str(), &prefix);
                     command.env("WINE", &wine.executable).arg(verb);
-                    let code = launch::exit_code_for_runtime(command, Runtime::Wine)?;
+                    let code = lifecycle::wait_wine(&mut command, &wineserver, || {}, || None)?;
                     if code != 0 {
                         eprintln!("warning: Winetricks verb {verb:?} exited with status {code}");
                         if first_failure == 0 {
@@ -265,7 +267,7 @@ pub fn tool(
             }
             let mut command = launch::wine_command(&wine, &prefix);
             command.arg(tool.trim_end_matches(".exe")).args(verbs);
-            launch::exit_code_for_runtime(command, Runtime::Wine)
+            lifecycle::wait_wine(&mut command, &wineserver, || {}, || None)
         }
     }
 }
