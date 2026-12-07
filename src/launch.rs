@@ -415,7 +415,7 @@ fn run_target(
             return Ok(code);
         }
         Err(error) => {
-            lifecycle::post_exit(&lifecycle, &command, 125);
+            lifecycle::post_exit(&lifecycle, &command, lifecycle::STARTUP_FAILURE_EXIT_CODE);
             return Err(error);
         }
         _ => {}
@@ -459,9 +459,7 @@ fn run_target(
     let code = match outcome {
         Ok(code) => code,
         Err(error) => {
-            if !lifecycle.pre_launch.is_empty() {
-                lifecycle::post_exit(&lifecycle, &command, 125);
-            }
+            lifecycle::post_exit(&lifecycle, &command, lifecycle::STARTUP_FAILURE_EXIT_CODE);
             return Err(error);
         }
     };

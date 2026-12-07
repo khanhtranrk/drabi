@@ -372,14 +372,16 @@ fn execute(action: Action) -> Result<i32> {
         } else {
             None
         };
-        if let Some(fd) = ready_fd {
-            lifecycle::notify_worker_ready(fd)?;
-        }
-        return lifecycle::wait_wine_detached(&fds, &wineserver, identity, &argv, || {
+        let mut ready_writer = ready_fd.map(lifecycle::notify_worker_ready).transpose()?;
+        let result = lifecycle::wait_wine_detached(&fds, &wineserver, identity, &argv, || {
             if let Some(paths) = paths.as_ref() {
                 lifecycle::note_launch(paths, game_id.as_deref());
             }
         });
+        if let Some(writer) = ready_writer.as_mut() {
+            let _ = writer.write_all(&[u8::from(result.is_err())]);
+        }
+        return result;
     }
     if let Action::Completions { shell } = action {
         clap_complete::generate(shell, &mut Cli::command(), "drabi", &mut io::stdout());
