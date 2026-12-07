@@ -829,6 +829,103 @@ fi
 }
 
 #[test]
+fn wineserver_recovers_after_repeated_cleanup_failures() {
+    let sandbox = Sandbox::new();
+    let selected = sandbox.path("selected");
+    let prefix = sandbox.path("prefix");
+    let client_done = sandbox.path("client-done");
+    let waiting = sandbox.path("wineserver-waiting");
+    executable(&selected.join("wine"), "#!/bin/sh\nexit 0\n");
+    executable(
+        &selected.join("wineserver"),
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$1" >> "$HOME/server-events"
+if [ "$1" = "-p0" ]; then
+    if [ ! -e "$HOME/reset-failed-once" ]; then
+        : > "$HOME/reset-failed-once"
+        exit 1
+    fi
+    if [ ! -e "$HOME/reset-failed-twice" ]; then
+        : > "$HOME/reset-failed-twice"
+        exit 1
+    fi
+fi
+if [ "$1" = "-w" ]; then
+    if [ ! -e "$HOME/wait-failed-once" ]; then
+        : > "$HOME/wait-failed-once"
+        exit 1
+    fi
+    if [ ! -e "$HOME/wait-failed-twice" ]; then
+        : > "$HOME/wait-failed-twice"
+        exit 1
+    fi
+    : > {waiting:?}
+    while [ ! -e {client_done:?} ]; do /bin/sleep 0.01; done
+fi
+"#,
+            waiting = waiting,
+            client_done = client_done
+        ),
+    );
+    register_wine_game(&sandbox, &selected.join("wine"), &prefix);
+
+    let mut child = sandbox.command(&["run", "demo"]).spawn().unwrap();
+    if !wait_for_file(&waiting, Duration::from_secs(8)) {
+        fs::write(&client_done, "").unwrap();
+        if wait_for_child(&mut child, Duration::from_secs(3)).is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        panic!("Wine lifecycle did not recover from repeated cleanup failures");
+    }
+
+    let events = fs::read_to_string(sandbox.path("server-events")).unwrap();
+    let reset_attempts = events.lines().filter(|line| *line == "-p0").count();
+    let wait_attempts = events.lines().filter(|line| *line == "-w").count();
+    let operation = sandbox.drabi(&[
+        "prefix",
+        "winecfg",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+
+    fs::write(&client_done, "").unwrap();
+    let Some(status) = wait_for_child(&mut child, Duration::from_secs(3)) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("Wine lifecycle retained ownership after server shutdown");
+    };
+    assert!(status.success());
+    assert_eq!(reset_attempts, 5);
+    assert_eq!(wait_attempts, 3);
+    assert!(
+        !operation.status.success()
+            && String::from_utf8_lossy(&operation.stderr).contains("already in use"),
+        "{}",
+        String::from_utf8_lossy(&operation.stderr)
+    );
+
+    let operation = sandbox.drabi(&[
+        "prefix",
+        "winecfg",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+    assert!(
+        operation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&operation.stderr)
+    );
+}
+
+#[test]
 fn runs_registered_game_and_installer_with_explicit_prefix() {
     let sandbox = Sandbox::new();
     let proton = sandbox.path("External Runner");
