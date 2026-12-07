@@ -7,6 +7,8 @@ use std::{
     os::fd::AsRawFd,
     os::unix::process::CommandExt,
     process::{Command, ExitStatus, Stdio},
+    thread,
+    time::Duration,
 };
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -183,6 +185,76 @@ pub fn wait_runner(fd: i32, argv: &[OsString]) -> Result<i32> {
     let mut command = Command::new(program);
     command.args(args);
     crate::launch::exit_code(command)
+}
+
+pub fn wait_wine(
+    command: &mut Command,
+    wineserver: &std::path::Path,
+    on_start: impl FnOnce(),
+    interrupted: impl Fn() -> Option<i32>,
+) -> Result<i32> {
+    run_wineserver(&command, wineserver, "-p")
+        .context("Starting the selected Wine server persistently")?;
+
+    let launched = match command.spawn() {
+        Ok(mut child) => {
+            on_start();
+            child.wait().context("Waiting for the Wine launcher")
+        }
+        Err(error) => Err(error).context("Starting Wine"),
+    };
+
+    loop {
+        if let Err(error) = run_wineserver(&command, wineserver, "-p0") {
+            eprintln!("warning: could not reset Wine server persistence: {error:#}");
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+        match run_wineserver(&command, wineserver, "-w") {
+            Ok(()) => break,
+            Err(error) => {
+                eprintln!("warning: could not confirm Wine server shutdown: {error:#}");
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
+    }
+
+    let status = launched?;
+    use std::os::unix::process::ExitStatusExt;
+    if let Some(signal) = status.signal() {
+        return Ok(128 + signal);
+    }
+    Ok(interrupted().unwrap_or_else(|| {
+        status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+    }))
+}
+
+fn run_wineserver(launch: &Command, wineserver: &std::path::Path, argument: &str) -> Result<()> {
+    let mut command = Command::new(wineserver);
+    command.arg(argument).process_group(0);
+    if let Some(directory) = launch.get_current_dir() {
+        command.current_dir(directory);
+    }
+    for (key, value) in launch.get_envs() {
+        match value {
+            Some(value) => {
+                command.env(key, value);
+            }
+            None => {
+                command.env_remove(key);
+            }
+        }
+    }
+    let status = command
+        .status()
+        .with_context(|| format!("Starting wineserver {argument}"))?;
+    anyhow::ensure!(
+        status.success(),
+        "wineserver {argument} exited with {status}"
+    );
+    Ok(())
 }
 
 pub fn run_hook(
