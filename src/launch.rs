@@ -351,18 +351,38 @@ fn run_target(
             crate::wine_releases::lease(paths, &wine.runner_path())?
         }
     };
+    let prefix_lease = if held_prefix_lease.is_none() {
+        Some(crate::prefixes::lease(paths, &prefix)?)
+    } else {
+        None
+    };
     if detached {
-        let code = lifecycle::detach(paths, command, runner_lease)?;
+        let mut leases = Vec::new();
+        if let Some(lease) = runner_lease {
+            leases.push(lease);
+        }
+        let prefix_lease_file = if let Some(lease) = held_prefix_lease {
+            lease.try_clone_file()?
+        } else {
+            prefix_lease
+                .as_ref()
+                .context("Missing the detached launch prefix lease")?
+                .try_clone_file()?
+        };
+        leases.push(prefix_lease_file);
+        let waiter = match &resolved_runner {
+            runner::ResolvedRunner::Proton(_) => lifecycle::DetachedWaiter::Launcher,
+            runner::ResolvedRunner::Wine(wine) => {
+                lifecycle::DetachedWaiter::Wine(wine.wineserver()?)
+            }
+        };
+        let code = lifecycle::detach(paths, command, leases, waiter)?;
         if code == 0 {
             lifecycle::note_launch(paths, id.as_deref());
         }
         return Ok(code);
     }
-    let _prefix_lease = if held_prefix_lease.is_none() {
-        Some(crate::prefixes::lease(paths, &prefix)?)
-    } else {
-        None
-    };
+    let _prefix_lease = prefix_lease;
     if matches!(&resolved_runner, runner::ResolvedRunner::Wine(_)) {
         lifecycle::install_shutdown_handler()?;
     }

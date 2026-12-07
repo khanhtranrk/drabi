@@ -85,7 +85,12 @@ fn start_game(paths: &Paths, cli: &Path, path: &Path, id: &str) -> Result<i32> {
         .arg(id)
         .env_remove(crate::artwork::KEY_ENV);
     // The detached waiter owns the lock through UMU and post-exit cleanup.
-    lifecycle::detach(paths, command, Some(lease))
+    lifecycle::detach(
+        paths,
+        command,
+        vec![lease],
+        lifecycle::DetachedWaiter::Launcher,
+    )
 }
 
 pub fn run_game(paths: &Paths, id: &str) -> Result<i32> {
