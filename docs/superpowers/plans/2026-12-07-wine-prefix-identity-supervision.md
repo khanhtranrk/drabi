@@ -26,6 +26,7 @@
 - A caller supplies the lease for prefix A while requesting prefix B: reject before invoking Wine or mutating either prefix (Task 1).
 - A symlink alias is retargeted after lease acquisition: Wine and cleanup must continue using the bound path A, not the new target B (Task 2).
 - The bound directory is replaced while a worker is active: detect device/inode drift and do not accept another prefix's `-w` result as shutdown (Task 2).
+- The bound directory is replaced while startup `-p` is running: do not launch Wine or release worker ownership until the original identity is addressable again (Task 2; regression added during Task 5).
 - A startup `-p` attempt times out: terminate only that command attempt and do not start Wine until a later `-p` succeeds (Task 4).
 - A cleanup `-p0` or `-w` attempt times out: retain ownership and retry; only a successful `-w` for the bound prefix permits worker exit (Task 4).
 
@@ -93,6 +94,8 @@ Add `run_with_prefix_lease_rejects_a_different_prefix` to prove an installer/uni
 Add `managed_wine_cleanup_stays_on_leased_prefix_after_alias_retarget`: start Wine using an alias to prefix A, retarget the alias to B while the fake server is waiting, then assert cleanup keeps `WINEPREFIX` at A and the lease remains held until A's server marker is released.
 
 Add `managed_wine_fails_closed_when_bound_prefix_is_replaced`: replace the bound directory while the worker is waiting, assert the worker does not accept cleanup against the replacement, restore the original directory, then allow confirmed shutdown.
+
+Add `managed_wine_startup_prefix_drift_keeps_lease_until_identity_returns`: replace the bound directory while startup `-p` is blocked, assert the launcher does not start and a competing prefix operation is rejected, restore the original directory, then allow cleanup and verify the worker releases its lease only after `-w`.
 
 - [ ] **Step 2: Run the focused tests**
 
