@@ -491,37 +491,11 @@ fn wait_wine_with_timeout(
 ) -> Result<i32> {
     command.env("WINESERVER", wineserver);
     install_shutdown_handler()?;
-    identity.verify_or_pin_created()?;
     let mut last_retry_notice = None;
-    let persistent = loop {
-        match run_wineserver(command, wineserver, "-p", control_timeout) {
-            Ok(()) => break Ok(()),
-            Err(error) if error.downcast_ref::<WineserverTimeout>().is_some() => {
-                report_wineserver_retry(
-                    &mut last_retry_notice,
-                    wineserver,
-                    identity.path(),
-                    "-p",
-                    &error,
-                );
-                thread::sleep(retry_delay);
-            }
-            Err(error) => {
-                break Err(error).context("Starting the selected Wine server persistently");
-            }
-        }
-    };
-    let startup_identity = persistent.and_then(|()| {
-        identity
-            .verify_or_pin_created()
-            .context("Verifying the leased Wine prefix after server startup")
-    });
     command.process_group(0);
 
     let interrupted_before_start = interrupted().or_else(shutdown_code);
-    let launched = if let Err(error) = startup_identity {
-        Err(error)
-    } else if interrupted_before_start.is_some() {
+    let launched = if interrupted_before_start.is_some() {
         Ok(None)
     } else if let Err(error) = identity.verify_or_pin_created() {
         Err(error).context("Verifying the leased Wine prefix before launch")
@@ -539,22 +513,6 @@ fn wait_wine_with_timeout(
         if let Err(error) = identity.verify_or_pin_created() {
             eprintln!("warning: cannot verify leased Wine prefix before cleanup: {error:#}");
             thread::sleep(Duration::from_secs(1));
-            continue;
-        }
-        if let Err(error) = run_wineserver(command, wineserver, "-p0", control_timeout) {
-            report_wineserver_retry(
-                &mut last_retry_notice,
-                wineserver,
-                identity.path(),
-                "-p0",
-                &error,
-            );
-            thread::sleep(retry_delay);
-            continue;
-        }
-        if let Err(error) = identity.verify_or_pin_created() {
-            eprintln!("warning: leased Wine prefix changed during cleanup: {error:#}");
-            thread::sleep(retry_delay);
             continue;
         }
         match run_wineserver(command, wineserver, "-w", control_timeout) {
@@ -888,85 +846,6 @@ mod tests {
     }
 
     #[test]
-    fn wineserver_startup_timeout_retries_before_launch() {
-        let sandbox = tempfile::tempdir().unwrap();
-        let wineserver = sandbox.path().join("wineserver");
-        let launcher = sandbox.path().join("wine");
-        executable(
-            &wineserver,
-            r#"#!/bin/sh
-printf '%s\n' "$1" >> "$HOME/events"
-if [ "$1" = "-p" ]; then
-    count=$(cat "$HOME/p-count" 2>/dev/null || echo 0)
-    count=$((count + 1))
-    printf '%s\n' "$count" > "$HOME/p-count"
-    if [ "$count" = 1 ]; then /bin/sleep 10; fi
-fi
-"#,
-        );
-        executable(
-            &launcher,
-            "#!/bin/sh\nprintf 'launcher\\n' >> \"$HOME/events\"\nexit 0\n",
-        );
-        let mut command = Command::new(launcher);
-        command.env("HOME", sandbox.path());
-
-        wait_wine_with_timeout(
-            &mut command,
-            &wineserver,
-            &wine_identity(sandbox.path()),
-            || {},
-            || None,
-            Duration::from_millis(30),
-            Duration::from_millis(10),
-        )
-        .unwrap();
-
-        assert_eq!(
-            fs::read_to_string(sandbox.path().join("events")).unwrap(),
-            "-p\n-p\nlauncher\n-p0\n-w\n"
-        );
-    }
-
-    #[test]
-    fn wineserver_reset_timeout_retries_while_retaining_lifecycle() {
-        let sandbox = tempfile::tempdir().unwrap();
-        let wineserver = sandbox.path().join("wineserver");
-        let launcher = sandbox.path().join("wine");
-        executable(
-            &wineserver,
-            r#"#!/bin/sh
-printf '%s\n' "$1" >> "$HOME/events"
-if [ "$1" = "-p0" ]; then
-    count=$(cat "$HOME/p0-count" 2>/dev/null || echo 0)
-    count=$((count + 1))
-    printf '%s\n' "$count" > "$HOME/p0-count"
-    if [ "$count" = 1 ]; then /bin/sleep 10; fi
-fi
-"#,
-        );
-        executable(&launcher, "#!/bin/sh\nexit 0\n");
-        let mut command = Command::new(launcher);
-        command.env("HOME", sandbox.path());
-
-        wait_wine_with_timeout(
-            &mut command,
-            &wineserver,
-            &wine_identity(sandbox.path()),
-            || {},
-            || None,
-            Duration::from_millis(30),
-            Duration::from_millis(10),
-        )
-        .unwrap();
-
-        assert_eq!(
-            fs::read_to_string(sandbox.path().join("events")).unwrap(),
-            "-p\n-p0\n-p0\n-w\n"
-        );
-    }
-
-    #[test]
     fn wineserver_wait_timeout_retries_without_completing_session() {
         let sandbox = tempfile::tempdir().unwrap();
         let wineserver = sandbox.path().join("wineserver");
@@ -1000,7 +879,7 @@ fi
 
         assert_eq!(
             fs::read_to_string(sandbox.path().join("events")).unwrap(),
-            "-p\n-p0\n-w\n-p0\n-w\n"
+            "-w\n-w\n"
         );
     }
 
@@ -1024,7 +903,7 @@ fi
         assert!(wait_wine(&mut command, &wineserver, &identity, || {}, || None).is_err());
         assert_eq!(
             fs::read_to_string(sandbox.path().join("server-events")).unwrap(),
-            "-p\n-p0\n-w\n"
+            "-w\n"
         );
     }
 }

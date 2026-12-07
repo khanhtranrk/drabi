@@ -60,9 +60,9 @@
     "semantic_hash": ""
   },
   "src/lifecycle.rs": {
-    "mtime": 1796654658.4618313,
-    "seen": 1796654738.9043152,
-    "ast_hash": "210c404db99a0a6f940c5b704afec14e",
+    "mtime": 1796660820.1801329,
+    "seen": 1796660866.222079,
+    "ast_hash": "d68b40f612ae2bb4190740ab5834cd04",
     "semantic_hash": ""
   },
   "src/main.rs": {
@@ -120,9 +120,9 @@
     "semantic_hash": ""
   },
   "tests/cli.rs": {
-    "mtime": 1796654794.352079,
-    "seen": 1796654816.7688522,
-    "ast_hash": "b80d1f006aee17a9617ac570e66c0083",
+    "mtime": 1796660631.906814,
+    "seen": 1796660866.2220926,
+    "ast_hash": "8d06bd1ed50054c661209227d999dd6b",
     "semantic_hash": ""
   },
   "tests/distribution.py": {
@@ -156,9 +156,9 @@
     "semantic_hash": ""
   },
   "docs/context.md": {
-    "mtime": 1796653820.3406944,
-    "seen": 1796653841.181705,
-    "ast_hash": "1cbc9cff6ec071da34c384f8619c8002",
+    "mtime": 1796659025.286915,
+    "seen": 1796660866.2221005,
+    "ast_hash": "d729c941751212dfc28476d616399693",
     "semantic_hash": ""
   },
   "docs/decisions/0001-delegate-runtime-to-umu.md": {
@@ -174,9 +174,9 @@
     "semantic_hash": ""
   },
   "docs/decisions/0003-wait-for-managed-wine-lifecycle.md": {
-    "mtime": 1796653834.3675113,
-    "seen": 1796653841.1817093,
-    "ast_hash": "527f6a5cd5df00d9072704636e7a3c60",
+    "mtime": 1796659025.287915,
+    "seen": 1796660866.2221048,
+    "ast_hash": "300a6a2cc9e16450821c8c35450a7eae",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-12-06-wine-runtime-support.md": {
@@ -198,9 +198,9 @@
     "semantic_hash": ""
   },
   "docs/user-guide.md": {
-    "mtime": 1796653820.3396945,
-    "seen": 1796653841.181724,
-    "ast_hash": "b18186ba406131f852b7626619d95bdc",
+    "mtime": 1796659025.2859151,
+    "seen": 1796660866.222122,
+    "ast_hash": "50e0acff9c0d1d386950b3f6b1498b7e",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-12-07-wine-lifecycle-hardening.md": {
@@ -237,6 +237,18 @@
     "mtime": 1796653049.4039779,
     "seen": 1796653841.1817229,
     "ast_hash": "a5c60605723f61c6c6832c158cc454ee",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-12-07-managed-wine-persistence-at-startup.md": {
+    "mtime": 1796659549.4067066,
+    "seen": 1796660866.222108,
+    "ast_hash": "328554f32dd66413aefb465531e73f91",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-12-07-wine-persistence-at-startup-design.md": {
+    "mtime": 1796659549.4057064,
+    "seen": 1796660866.2221177,
+    "ast_hash": "370c6f34bd73210773fe8fe149c01f4f",
     "semantic_hash": ""
   }
 }
