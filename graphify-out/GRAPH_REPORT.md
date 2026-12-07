@@ -1,17 +1,17 @@
 # Graph Report - fix-16-wine-managed-lifecycle  (2026-12-07)
 
 ## Corpus Check
-- 40 files · ~50,642 words
+- 40 files · ~50,640 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 4 file(s) not represented in the graph (top: (none) 2, .toml 2)
 
 ## Summary
 - 833 nodes · 2079 edges · 50 communities (47 shown, 3 thin omitted)
-- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 68 edges (avg confidence: 0.72)
+- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 68 edges (avg confidence: 0.73)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `28bccdf0`
+- Built from commit: `5c1ed261`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -84,12 +84,12 @@
   tests/cli.rs → src/game_session.rs
 - `publish_version()` --references--> `publish`  [INFERRED]
   src/runtime.rs → .github/workflows/release.yml
-- `record()` --calls--> `atomic_write()`  [INFERRED]
-  src/lifecycle.rs → src/config.rs
-- `write_recent()` --calls--> `atomic_write()`  [INFERRED]
-  src/lifecycle.rs → src/config.rs
-- `execute()` --calls--> `notify_worker_ready()`  [EXTRACTED]
-  src/main.rs → src/lifecycle.rs
+- `wine_command()` --references--> `WineRunner`  [INFERRED]
+  src/launch.rs → src/wine_runner.rs
+- `Action` --references--> `Options`  [INFERRED]
+  src/main.rs → src/launch.rs
+- `GameAction` --references--> `InstallOptions`  [INFERRED]
+  src/main.rs → src/installation.rs
 
 ## Import Cycles
 - 2-file cycle: `src/runner.rs -> src/wine_runner.rs -> src/runner.rs`
@@ -285,7 +285,7 @@ Cohesion: 0.47
 Nodes (6): Running, running(), Busy, Game, Idle, status()
 
 ## Knowledge Gaps
-- **66 isolated node(s):** `Launcher`, `Wine`, `Staging`, `StagingTkg`, `Vanilla` (+61 more)
+- **66 isolated node(s):** `Staging`, `StagingTkg`, `Vanilla`, `Completions`, `Doctor` (+61 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 285 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **3 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -296,7 +296,7 @@ _Questions this graph is uniquely positioned to answer:_
   _High betweenness centrality (0.137) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `run_target()` (e.g. with `validate_env()` and `PrefixLease`) actually correct?**
   _`run_target()` has 2 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `Launcher`, `Wine`, `Staging` to the rest of the system?**
+- **What connects `Staging`, `StagingTkg`, `Vanilla` to the rest of the system?**
   _66 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Paths` be split into smaller, more focused modules?**
   _Cohesion score 0.12307692307692308 - nodes in this community are weakly interconnected._
