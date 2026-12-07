@@ -174,7 +174,7 @@ Add:
 
 - [ ] **Step 2: Run the focused tests**
 
-Run: `cargo test --locked wineserver_`
+Run: `cargo test --locked --bin drabi wineserver_`
 
 Expected: the new tests fail because control commands currently use unbounded `status()`. Test fixtures must self-release after a short bounded interval so an unimplemented timeout cannot hang the test suite.
 
@@ -184,7 +184,7 @@ Run each `-p`, `-p0`, and `-w` in its own process group. On timeout, send SIGKIL
 
 - [ ] **Step 4: Verify timeout and recovery tests**
 
-Run: `cargo test --locked wineserver_`
+Run: `cargo test --locked --bin drabi wineserver_`
 
 Expected: all control timeout, existing failure, and repeated-recovery tests pass. No timeout path releases a lease without successful `-w`.
 
