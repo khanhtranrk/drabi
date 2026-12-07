@@ -426,11 +426,13 @@ fn wait_wine_with_timeout(
             }
         }
     }
-    identity.verify_or_pin_created()?;
+    let startup_identity = identity.verify_or_pin_created();
     command.process_group(0);
 
     let interrupted_before_start = interrupted().or_else(shutdown_code);
-    let launched = if interrupted_before_start.is_some() {
+    let launched = if let Err(error) = startup_identity {
+        Err(error).context("Verifying the leased Wine prefix after server startup")
+    } else if interrupted_before_start.is_some() {
         Ok(None)
     } else if let Err(error) = identity.verify_or_pin_created() {
         Err(error).context("Verifying the leased Wine prefix before launch")

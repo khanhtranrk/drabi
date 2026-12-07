@@ -477,6 +477,94 @@ fi
 }
 
 #[test]
+fn managed_wine_startup_prefix_drift_keeps_lease_until_identity_returns() {
+    let sandbox = Sandbox::new();
+    let selected = sandbox.path("selected");
+    let prefix = sandbox.path("prefix");
+    let original = sandbox.path("prefix-original");
+    let startup_waiting = sandbox.path("startup-waiting");
+    let release_startup = sandbox.path("release-startup");
+    let server_waiting = sandbox.path("server-waiting");
+    let client_done = sandbox.path("client-done");
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+    executable(
+        &selected.join("wine"),
+        "#!/bin/sh\n: > \"$HOME/launcher-started\"\nexit 0\n",
+    );
+    executable(
+        &selected.join("wineserver"),
+        &format!(
+            r#"#!/bin/sh
+printf '%s\n' "$1" >> "$HOME/server-events"
+if [ "$1" = "-p" ] && [ ! -e "$HOME/startup-complete" ]; then
+    : > {startup_waiting:?}
+    while [ ! -e {release_startup:?} ] && [ -d "$HOME" ]; do /bin/sleep 0.01; done
+    : > "$HOME/startup-complete"
+elif [ "$1" = "-w" ]; then
+    if [ -e "$HOME/hold-wait" ]; then
+        : > {server_waiting:?}
+        while [ ! -e {client_done:?} ] && [ -d "$HOME" ]; do /bin/sleep 0.01; done
+    fi
+fi
+"#,
+            startup_waiting = startup_waiting,
+            release_startup = release_startup,
+            server_waiting = server_waiting,
+            client_done = client_done
+        ),
+    );
+    register_wine_game(&sandbox, &selected.join("wine"), &prefix);
+
+    let mut child = sandbox.command(&["run", "demo"]).spawn().unwrap();
+    assert!(wait_for_file(&startup_waiting, Duration::from_secs(3)));
+    fs::rename(&prefix, &original).unwrap();
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(prefix.join("system.reg"), "").unwrap();
+    fs::write(&release_startup, "").unwrap();
+    thread::sleep(Duration::from_millis(100));
+
+    let still_waiting_for_identity = child.try_wait().unwrap().is_none();
+    let launcher_not_started = !sandbox.path("launcher-started").exists();
+    let operation = sandbox.drabi(&[
+        "prefix",
+        "winecfg",
+        prefix.to_str().unwrap(),
+        "--runtime",
+        "wine",
+        "--runner",
+        "selected",
+    ]);
+
+    fs::write(sandbox.path("hold-wait"), "").unwrap();
+    fs::remove_dir_all(&prefix).unwrap();
+    fs::rename(&original, &prefix).unwrap();
+    let reached_shutdown_wait = wait_for_file(&server_waiting, Duration::from_secs(3));
+    fs::write(&client_done, "").unwrap();
+    let status = child.wait().unwrap();
+
+    assert!(
+        still_waiting_for_identity,
+        "worker released its lease after startup prefix identity drift"
+    );
+    assert!(
+        launcher_not_started,
+        "Wine launcher started against the replacement prefix"
+    );
+    assert!(!operation.status.success());
+    assert!(
+        String::from_utf8_lossy(&operation.stderr).contains("already in use"),
+        "{}",
+        String::from_utf8_lossy(&operation.stderr)
+    );
+    assert!(
+        reached_shutdown_wait,
+        "worker did not resume cleanup when the leased identity returned"
+    );
+    assert_eq!(status.code(), Some(1));
+}
+
+#[test]
 fn managed_wine_worker_holds_prefix_lease_after_frontend_sigkill() {
     use std::os::unix::process::ExitStatusExt;
 
