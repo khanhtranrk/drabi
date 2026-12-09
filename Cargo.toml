@@ -2,6 +2,7 @@
 name = "drabi"
 version = "0.1.8"
 edition = "2024"
+license = "MIT"
 default-run = "drabi"
 rust-version = "1.89"
 
