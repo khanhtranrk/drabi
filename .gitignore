@@ -1,2 +1,11 @@
 /target/
 .worktrees/
+
+# Local agent configurations
+.gemini/
+.idea/
+.serena/
+GEMINI.md
+
+# Generated
+graphify-out/
