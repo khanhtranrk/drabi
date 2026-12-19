@@ -390,7 +390,7 @@ fn run_target(
                 identity: active_prefix_lease.identity().clone(),
             },
         };
-        let code = lifecycle::detach(paths, command, leases, waiter)?;
+        let code = lifecycle::detach(paths, command, leases, waiter, None)?;
         if code == 0 {
             lifecycle::note_launch(paths, id.as_deref());
         }

@@ -47,18 +47,24 @@ fn lease_path(paths: &Paths) -> std::path::PathBuf {
         .join(format!("{:x}.lock", hash.finalize()))
 }
 
-pub fn start(paths: &Paths, id: &str) -> Result<i32> {
+pub fn start(paths: &Paths, id: &str, on_exit: Option<lifecycle::OnExit>) -> Result<i32> {
     paths.load_game(id)?;
     let cli = env::current_exe()?;
     let path = lease_path(paths);
-    start_game(paths, &cli, &path, id)
+    start_game(paths, &cli, &path, id, on_exit)
 }
 
 pub fn status(paths: &Paths) -> Running {
     running(&lease_path(paths))
 }
 
-fn start_game(paths: &Paths, cli: &Path, path: &Path, id: &str) -> Result<i32> {
+fn start_game(
+    paths: &Paths,
+    cli: &Path,
+    path: &Path,
+    id: &str,
+    on_exit: Option<lifecycle::OnExit>,
+) -> Result<i32> {
     fs::create_dir_all(path.parent().context("Station lock directory missing")?)?;
     let mut lease = fs::OpenOptions::new()
         .create(true)
@@ -90,6 +96,7 @@ fn start_game(paths: &Paths, cli: &Path, path: &Path, id: &str) -> Result<i32> {
         command,
         vec![lease],
         lifecycle::DetachedWaiter::Launcher,
+        on_exit,
     )
 }
 

@@ -259,6 +259,11 @@ the commands below and can be launched as Urabi's Station.
   managed game in the current compositor session. It holds a lock through the
   cleanup hook, bypasses the per-game Gamescope wrapper, and returns once the
   detached worker starts. The command prints the worker log path.
+- `--on-exit <PROGRAM>` and repeatable `--on-exit-arg <ARG>` on
+  `session start` run the given argv, without a shell, after the managed
+  session finishes and its lock is released. Drabi starts it detached and does
+  not wait for it. It is not stored in game configuration and does not run
+  when the launch fails before the worker starts.
 - `drabi game session status` returns `"idle"`, `{"game":"<id>"}`, or
   `"busy"` as JSON. Run it in the same compositor environment as the launch.
 

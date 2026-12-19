@@ -4126,3 +4126,179 @@ esac
     assert!(!dir.join("grid-11.jpg").exists());
     assert!(game.is_file());
 }
+
+fn prepare_umu_session_fixture(sandbox: &Sandbox) -> PathBuf {
+    fs::write(sandbox.path("Game.exe"), "").unwrap();
+    fs::create_dir_all(sandbox.path("prefix/drive_c")).unwrap();
+    fs::write(sandbox.path("prefix/system.reg"), "").unwrap();
+    executable(&sandbox.path("runner/proton"), "#!/bin/sh\nexit 0\n");
+    sandbox.ok(&[
+        "proton",
+        "register",
+        "runner",
+        sandbox.path("runner").to_str().unwrap(),
+    ]);
+    sandbox.ok(&[
+        "game",
+        "add",
+        "--id",
+        "demo",
+        "--name",
+        "Demo",
+        "--exe",
+        sandbox.path("Game.exe").to_str().unwrap(),
+        "--prefix",
+        sandbox.path("prefix").to_str().unwrap(),
+    ]);
+    let finish = sandbox.path("finish");
+    executable(
+        &sandbox.path("data/drabi/umu/active/umu-run"),
+        &format!(
+            "#!/bin/sh\nfor attempt in $(seq 1 200); do\n    if test -f {:?}; then exit 0; fi\n    sleep 0.05\ndone\nexit 1\n",
+            finish
+        ),
+    );
+    finish
+}
+
+#[test]
+fn session_on_exit_runs_after_releasing_the_lock() {
+    let sandbox = Sandbox::new();
+    let finish = prepare_umu_session_fixture(&sandbox);
+    let status_file = sandbox.path("status-at-exit");
+    let args_file = sandbox.path("on-exit-args");
+    executable(
+        &sandbox.path("on-exit"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {:?}\n\"$DRABI_BIN\" game session status > {:?}\necho on-exit-log >&2\n",
+            args_file, status_file
+        ),
+    );
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_drabi"))
+            .env("HOME", sandbox.0.path())
+            .env("XDG_CONFIG_HOME", sandbox.path("config"))
+            .env("XDG_DATA_HOME", sandbox.path("data"))
+            .env("XDG_RUNTIME_DIR", sandbox.path("runtime"))
+            .env("WAYLAND_DISPLAY", "test-on-exit")
+            .env("DRABI_BIN", env!("CARGO_BIN_EXE_drabi"))
+            .current_dir(sandbox.0.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let status = || {
+        let output = run(&["game", "session", "status"]);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let output = run(&[
+        "game",
+        "session",
+        "start",
+        "--on-exit",
+        sandbox.path("on-exit").to_str().unwrap(),
+        "--on-exit-arg",
+        "one",
+        "--on-exit-arg",
+        "--two",
+        "--",
+        "demo",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(status(), serde_json::json!({"game": "demo"}));
+    fs::write(&finish, "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while status() != serde_json::json!("idle") {
+        assert!(Instant::now() < deadline, "session did not end");
+        thread::sleep(Duration::from_millis(15));
+    }
+    let observed = loop {
+        if let Ok(text) = fs::read_to_string(&status_file)
+            && !text.trim().is_empty()
+        {
+            break text.trim().to_string();
+        }
+        assert!(Instant::now() < deadline, "on-exit did not run");
+        thread::sleep(Duration::from_millis(15));
+    };
+    assert_eq!(observed, "\"idle\"");
+    assert_eq!(fs::read_to_string(&args_file).unwrap(), "one\n--two\n");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let log_path = stdout.split("Log at ").nth(1).unwrap().trim();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        if let Ok(log) = fs::read_to_string(log_path)
+            && log.contains("on-exit-log")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "on-exit output missing from launch log"
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[test]
+fn session_on_exit_does_not_run_when_start_fails() {
+    let sandbox = Sandbox::new();
+    let marker = sandbox.path("on-exit-ran");
+    executable(&sandbox.path("on-exit"), "#!/bin/sh\ntouch \"$1\"\n");
+    let output = sandbox.drabi(&[
+        "game",
+        "session",
+        "start",
+        "--on-exit",
+        sandbox.path("on-exit").to_str().unwrap(),
+        "--on-exit-arg",
+        marker.to_str().unwrap(),
+        "--",
+        "missing",
+    ]);
+    assert!(!output.status.success());
+    thread::sleep(Duration::from_millis(200));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn session_on_exit_spawn_failure_does_not_fail_session() {
+    let sandbox = Sandbox::new();
+    let finish = prepare_umu_session_fixture(&sandbox);
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_drabi"))
+            .env("HOME", sandbox.0.path())
+            .env("XDG_CONFIG_HOME", sandbox.path("config"))
+            .env("XDG_DATA_HOME", sandbox.path("data"))
+            .env("XDG_RUNTIME_DIR", sandbox.path("runtime"))
+            .env("WAYLAND_DISPLAY", "test-on-exit-failure")
+            .current_dir(sandbox.0.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = run(&[
+        "game",
+        "session",
+        "start",
+        "--on-exit",
+        "/nonexistent/on-exit-program",
+        "--",
+        "demo",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    fs::write(&finish, "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let status = run(&["game", "session", "status"]);
+        assert!(status.status.success(), "{status:?}");
+        if serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap()
+            == serde_json::json!("idle")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "session did not end");
+        thread::sleep(Duration::from_millis(15));
+    }
+}

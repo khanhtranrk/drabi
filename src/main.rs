@@ -74,6 +74,10 @@ enum Action {
     WaitRunner {
         #[arg(long = "lease-fd", required = true)]
         fds: Vec<i32>,
+        #[arg(long = "on-exit")]
+        on_exit: Option<PathBuf>,
+        #[arg(long = "on-exit-arg", allow_hyphen_values = true)]
+        on_exit_args: Vec<std::ffi::OsString>,
         #[arg(required = true, last = true)]
         argv: Vec<std::ffi::OsString>,
     },
@@ -186,7 +190,15 @@ enum GameAction {
 #[derive(Subcommand)]
 enum SessionAction {
     /// Start a registered game in the current compositor session.
-    Start { id: String },
+    Start {
+        /// Run this program after the session ends and its lock is released.
+        #[arg(long)]
+        on_exit: Option<PathBuf>,
+        /// Argument passed to the on-exit program. Repeat for each argument.
+        #[arg(long = "on-exit-arg", allow_hyphen_values = true, requires = "on_exit")]
+        on_exit_args: Vec<std::ffi::OsString>,
+        id: String,
+    },
     /// Print the current compositor's managed game status as JSON.
     Status,
 }
@@ -344,8 +356,18 @@ fn execute(action: Action) -> Result<i32> {
         println!("drabi {}", env!("CARGO_PKG_VERSION"));
         return Ok(0);
     }
-    if let Action::WaitRunner { fds, argv } = action {
-        return lifecycle::wait_runner(&fds, &argv);
+    if let Action::WaitRunner {
+        fds,
+        on_exit,
+        on_exit_args,
+        argv,
+    } = action
+    {
+        let on_exit = on_exit.map(|program| lifecycle::OnExit {
+            program,
+            args: on_exit_args,
+        });
+        return lifecycle::wait_runner(&fds, on_exit, &argv);
     }
     if let Action::WaitWine {
         fds,
@@ -733,8 +755,16 @@ fn game_action(paths: &Paths, action: GameAction) -> Result<()> {
         GameAction::RemoveShortcut { id } => desktop::remove(paths, &id)?,
         GameAction::Library => output::json(&game_session::library(paths)?)?,
         GameAction::Session { command } => match command {
-            SessionAction::Start { id } => {
-                let code = game_session::start(paths, &id)?;
+            SessionAction::Start {
+                id,
+                on_exit,
+                on_exit_args,
+            } => {
+                let on_exit = on_exit.map(|program| lifecycle::OnExit {
+                    program,
+                    args: on_exit_args,
+                });
+                let code = game_session::start(paths, &id, on_exit)?;
                 ensure!(code == 0, "Game session launch failed with status {code}");
             }
             SessionAction::Status => output::json(&game_session::status(paths))?,
