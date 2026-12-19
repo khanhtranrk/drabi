@@ -142,6 +142,11 @@ pub fn forget_recent(paths: &Paths, id: &str) {
     }
 }
 
+pub struct OnExit {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+}
+
 pub enum DetachedWaiter {
     Launcher,
     Wine {
@@ -155,6 +160,7 @@ pub fn detach(
     mut command: Command,
     leases: Vec<File>,
     waiter: DetachedWaiter,
+    on_exit: Option<OnExit>,
 ) -> Result<i32> {
     let lease_fds = leases.iter().map(AsRawFd::as_raw_fd).collect::<Vec<_>>();
     if !lease_fds.is_empty() || matches!(&waiter, DetachedWaiter::Wine { .. }) {
@@ -173,6 +179,12 @@ pub fn detach(
         }
         for fd in &lease_fds {
             supervisor.arg("--lease-fd").arg(fd.to_string());
+        }
+        if let (DetachedWaiter::Launcher, Some(on_exit)) = (&waiter, on_exit) {
+            supervisor.arg("--on-exit").arg(on_exit.program);
+            for arg in on_exit.args {
+                supervisor.arg("--on-exit-arg").arg(arg);
+            }
         }
         supervisor.arg("--");
         append_command_invocation(&command, &mut supervisor);
@@ -429,7 +441,31 @@ pub fn notify_worker_ready(fd: i32) -> Result<File> {
     Ok(ready)
 }
 
-pub fn wait_runner(fds: &[i32], argv: &[OsString]) -> Result<i32> {
+fn run_on_exit(OnExit { program, args }: OnExit) {
+    let mut command = Command::new(&program);
+    command
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // Detach from the waiter so the relaunched frontend outlives it.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    if let Err(error) = command.spawn() {
+        eprintln!(
+            "warning: starting on-exit command {}: {error}",
+            program.display()
+        );
+    }
+}
+
+pub fn wait_runner(fds: &[i32], on_exit: Option<OnExit>, argv: &[OsString]) -> Result<i32> {
     install_shutdown_handler()?;
     let (program, args) = argv.split_first().context("Missing program")?;
     // The supervisor keeps the inherited lease while waiting. The game gets no descriptor.
@@ -439,6 +475,13 @@ pub fn wait_runner(fds: &[i32], argv: &[OsString]) -> Result<i32> {
     let status = command
         .status()
         .context("Starting the detached launch supervisor child")?;
+    // Release the session lock before on-exit observers can see the session end.
+    for &fd in fds {
+        drop(unsafe { File::from_raw_fd(fd) });
+    }
+    if let Some(on_exit) = on_exit {
+        run_on_exit(on_exit);
+    }
     use std::os::unix::process::ExitStatusExt;
     if let Some(signal) = status.signal() {
         return Ok(128 + signal);
