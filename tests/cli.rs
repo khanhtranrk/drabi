@@ -4170,7 +4170,7 @@ fn session_on_exit_runs_after_releasing_the_lock() {
     executable(
         &sandbox.path("on-exit"),
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {:?}\n\"$DRABI_BIN\" game session status > {:?}\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {:?}\n\"$DRABI_BIN\" game session status > {:?}\necho on-exit-log >&2\n",
             args_file, status_file
         ),
     );
@@ -4224,6 +4224,21 @@ fn session_on_exit_runs_after_releasing_the_lock() {
     };
     assert_eq!(observed, "\"idle\"");
     assert_eq!(fs::read_to_string(&args_file).unwrap(), "one\n--two\n");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let log_path = stdout.split("Log at ").nth(1).unwrap().trim();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        if let Ok(log) = fs::read_to_string(log_path)
+            && log.contains("on-exit-log")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "on-exit output missing from launch log"
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
 }
 
 #[test]

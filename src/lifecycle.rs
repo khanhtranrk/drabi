@@ -443,11 +443,8 @@ pub fn notify_worker_ready(fd: i32) -> Result<File> {
 
 fn run_on_exit(OnExit { program, args }: OnExit) {
     let mut command = Command::new(&program);
-    command
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    // stdout and stderr stay on the launch log so relaunched-frontend errors are visible.
+    command.args(&args).stdin(Stdio::null());
     // Detach from the waiter so the relaunched frontend outlives it.
     unsafe {
         command.pre_exec(|| {
